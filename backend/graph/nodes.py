@@ -60,10 +60,20 @@ _YTDLP_ALLOWED_HOSTS = frozenset(
 
 
 def _validate_youtube_url(url: str) -> None:
-    """Reject non-HTTPS schemes, non-YouTube hosts, and private/loopback IPs (SSRF).
+    """Reject non-HTTPS schemes (except canonical spotify:track: deep links),
+    non-whitelisted hosts, and private/loopback IPs (SSRF).
 
     Raises ValueError with a user-safe message on rejection.
     """
+    if url.startswith("spotify:"):
+        from backend.ingestion.spotify import parse_spotify_url
+
+        if not url.startswith("spotify:track:") or not parse_spotify_url(url):
+            raise ValueError(
+                f"Invalid Spotify URI: {url!r}. Only canonical 'spotify:track:<id>' deep links are supported."
+            )
+        return
+
     parsed = urlparse(url)
     if parsed.scheme not in ("http", "https"):
         raise ValueError(f"Unsupported URL scheme: {parsed.scheme!r}")
@@ -85,6 +95,9 @@ def _validate_youtube_url(url: str) -> None:
             continue
         if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved:
             raise ValueError(f"Host {host!r} resolves to disallowed address range ({ip_str})")
+
+
+validate_audio_submission_url = _validate_youtube_url
 
 
 def ingest_node(state: AnalysisState) -> dict:
@@ -640,9 +653,9 @@ async def stems_node(state: AnalysisState) -> dict:
     rel: dict[str, str] = {}
     for stem_name, p in result.items():
         try:
-            rel[stem_name] = str(p.relative_to(settings.stems_dir))
+            rel[stem_name] = p.relative_to(settings.stems_dir).as_posix()
         except (ValueError, AttributeError):
-            rel[stem_name] = str(p)
+            rel[stem_name] = p.as_posix() if hasattr(p, "as_posix") else str(p)
     if rel:
         logger.info("stems_node: %d stems for job %s", len(rel), job_id)
     return {"stems": rel}

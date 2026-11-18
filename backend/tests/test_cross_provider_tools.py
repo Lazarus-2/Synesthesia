@@ -30,6 +30,11 @@ _PROVIDER_MATRIX = [
 
 @pytest.mark.parametrize("provider,api_key", _PROVIDER_MATRIX)
 def test_tools_bind_to_every_provider_without_schema_error(provider, api_key):
+    if provider == "anthropic":
+        pytest.importorskip("langchain_anthropic", reason="langchain_anthropic not installed")
+    elif provider == "gemini":
+        pytest.importorskip("langchain_google_genai", reason="langchain_google_genai not installed")
+
     from backend.chains.aura_tools import TOOLS
 
     model = _build_provider_llm(

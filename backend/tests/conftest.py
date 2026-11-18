@@ -202,12 +202,15 @@ def api_client(mock_mongo):
 
     from backend.database import get_mongodb
     from backend.main import app
+    from backend.ratelimit import limiter
 
+    limiter.enabled = False
     app.dependency_overrides[get_mongodb] = lambda: mock_mongo
     try:
         yield TestClient(app, raise_server_exceptions=False)
     finally:
         app.dependency_overrides.pop(get_mongodb, None)
+        limiter.enabled = True
 
 
 @pytest.fixture(autouse=True)

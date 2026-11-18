@@ -45,6 +45,7 @@ dependencies = [
     "langchain-community>=0.3.0",
     "langgraph>=0.2.0",
     "langgraph-checkpoint-mongodb>=0.4.0",
+    "motor>=3.6.0",
 
     # Vector ops
 
@@ -168,7 +169,7 @@ asyncio_mode = "auto"
 # loop is running"), so every async test that runs after the first browser
 # launch fails with "coroutine ... was never awaited". Ignoring the dir keeps
 # the unit suite hermetic; run the browser suite explicitly via run_e2e.sh.
-addopts = "--strict-markers --tb=short --ignore-glob=*/e2e_browser/*"
+addopts = "--strict-markers --tb=short --ignore=tests/e2e_browser --ignore-glob=*e2e_browser*"
 markers = [
     "integration: needs live Mongo replica set / Redis",
     "ml: needs heavy audio-ML deps (demucs / basic-pitch / madmom)",

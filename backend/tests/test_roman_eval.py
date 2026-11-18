@@ -20,6 +20,8 @@ import tempfile
 from pathlib import Path
 
 import pytest
+
+pytest.importorskip("music21", reason="music21 is required for roman evaluation tests")
 from music21 import converter
 from music21 import harmony as m21_harmony
 

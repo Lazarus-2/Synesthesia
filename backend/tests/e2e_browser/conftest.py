@@ -23,9 +23,16 @@ import struct
 import wave
 from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
-from playwright.sync_api import Browser, BrowserContext, Page, sync_playwright
+try:
+    from playwright.sync_api import Browser, BrowserContext, Page, sync_playwright
+except ImportError:
+    sync_playwright = None  # type: ignore[assignment]
+    Browser = Any  # type: ignore[misc,assignment]
+    BrowserContext = Any  # type: ignore[misc,assignment]
+    Page = Any  # type: ignore[misc,assignment]
 
 # After the Python-into-backend/ refactor, this file lives at
 # ``backend/tests/e2e_browser/conftest.py`` — three ``parent`` hops up
@@ -184,6 +191,8 @@ def run_report() -> Iterator[_RunReport]:
 
 @pytest.fixture(scope="session")
 def playwright_instance():
+    if sync_playwright is None:
+        pytest.skip("playwright not installed; skipping browser E2E tests")
     with sync_playwright() as p:
         yield p
 

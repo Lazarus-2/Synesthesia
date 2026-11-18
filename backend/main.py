@@ -174,7 +174,7 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=get_settings().allowed_origins,
     allow_credentials=True,
-    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS", "HEAD"],
     allow_headers=["Content-Type", "Authorization", "Accept"],
 )
 
@@ -546,24 +546,18 @@ async def get_analysis(
     job_store = get_job_store()
     repo = AnalysisRepo(db)
 
-    if principal is not None:
-        # Authenticated: the resolver returns the readable doc (owner or
-        # anonymous) or None (missing / someone else's) -> 404, no oracle.
-        db_record = await repo.resolve_readable(job_id, principal.user_id)
-        if db_record is None:
-            raise HTTPException(status_code=404, detail=f"Analysis job {job_id} not found")
-        # FT-03 cache fast-path, now gated behind the ownership check above.
-        cached = await job_store.get_cached_response(job_id)
-        if cached and instrument is None:
-            return AnalyzeResponse.model_validate_json(cached)
-    else:
-        # Anonymous deployment: every analysis is public; cache-first as before.
-        cached = await job_store.get_cached_response(job_id)
-        if cached and instrument is None:
-            return AnalyzeResponse.model_validate_json(cached)
-        db_record = await db.song_analyses.find_one({"_id": job_id})
-        if not db_record:
-            raise HTTPException(status_code=404, detail=f"Analysis job {job_id} not found")
+    # Security (REM-01): resolve readability across both authenticated and anonymous
+    # callers BEFORE consulting cache or returning data. Owned docs return 404 to
+    # unauthorized or unauthenticated requesters without an existence oracle.
+    requester_user_id = principal.user_id if principal is not None else None
+    db_record = await repo.resolve_readable(job_id, requester_user_id)
+    if db_record is None:
+        raise HTTPException(status_code=404, detail=f"Analysis job {job_id} not found")
+
+    # Fast-path cache lookup gated safely behind the ownership check above.
+    cached = await job_store.get_cached_response(job_id)
+    if cached and instrument is None:
+        return AnalyzeResponse.model_validate_json(cached)
 
     song_analysis = SongAnalysisModel.model_validate(db_record)
 

@@ -7,11 +7,14 @@ restricted to config/auth/database/repositories/services/schemas — never
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from fastapi import HTTPException
 
 from backend.auth import UserPrincipal
+
+_SAFE_JOB_ID_RE = re.compile(r"^[a-zA-Z0-9_-]{1,64}$")
 
 
 async def _enforce_owned_read(
@@ -21,28 +24,30 @@ async def _enforce_owned_read(
     *,
     allow_missing: bool = False,
 ) -> None:
-    """404 when an authenticated caller requests another user's OWNED job (Phase 6 G2).
+    """404 when an unauthorized caller requests an OWNED job (Phase 6 G2 / REM-01).
 
-    No-op for anonymous callers (``principal is None``) — in the default
-    anonymous deployment every analysis is public, and the public ``/share``
-    player fetches media token-less, so those flows are unchanged. Anonymous
-    docs (``user_id is None``) stay readable for everyone. ``allow_missing``
-    lets the progress SSE keep streaming an in-flight job whose final doc is
-    not written yet (ownership isn't determinable then; low-sensitivity).
+    Enforces canonical ownership semantics:
+    - Missing doc -> 404 (or no-op if allow_missing=True)
+    - Anonymous doc (owner is None) -> readable by anyone, including token-less callers
+    - Owned doc (owner is not None) -> readable ONLY by matching principal.user_id
     """
-    if principal is None:
-        return
+    if not hasattr(db, "song_analyses"):
+        if allow_missing:
+            return
+        raise HTTPException(status_code=404, detail="Not found")
+
     doc = await db.song_analyses.find_one({"_id": job_id}, {"user_id": 1})
     if doc is None:
         if allow_missing:
             return
         raise HTTPException(status_code=404, detail="Not found")
     owner = doc.get("user_id")
-    if owner is not None and owner != principal.user_id:
-        raise HTTPException(status_code=404, detail="Not found")
+    if owner is not None:
+        if principal is None or principal.user_id != owner:
+            raise HTTPException(status_code=404, detail="Not found")
 
 
 def _reject_job_id_traversal(job_id: str) -> None:
-    """Reject a job_id that could escape its storage dir via path separators."""
-    if "/" in job_id or "\\" in job_id or ".." in job_id:
+    """Reject a job_id that is not a safe slug/UUID or attempts glob/traversal (REM-02)."""
+    if not _SAFE_JOB_ID_RE.fullmatch(job_id) or ".." in job_id:
         raise HTTPException(status_code=404, detail="Not found")

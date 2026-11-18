@@ -13,7 +13,7 @@ from pathlib import Path
 from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-# Providers that require an API key. Ollama runs locally and doesn't.
+# Providers that require an API key. Local providers (ollama, unaware) run locally and don't.
 _PROVIDERS_REQUIRING_KEY = frozenset({"openai", "anthropic", "gemini", "groq", "openrouter"})
 
 # Maximum audio duration (seconds) accepted by the ML pipeline. Centralized so the
@@ -45,7 +45,9 @@ class Settings(BaseSettings):
     openrouter_api_key: str = ""
 
     # --- LLM Config ---
-    llm_provider: str = "ollama"  # ollama | openai | anthropic | gemini | groq | openrouter
+    llm_provider: str = "ollama"  # ollama | unaware | openai | anthropic | gemini | groq | openrouter
+    llm_base_url: str = ""  # Manual override of LLM base URL (e.g. "http://127.0.0.1:8001/v1")
+    auto_detect_local_llm: bool = True  # Auto-probe local endpoints when provider is unaware/local
     model_name: str = ""  # Empty = use provider default (see llm_factory.py)
     embedding_model: str = "text-embedding-3-small"
 
@@ -171,7 +173,7 @@ class Settings(BaseSettings):
         """Fail-fast at startup if the selected LLM provider has no API key set.
 
         Without this, a missing key only surfaces at first chain invocation as a
-        cryptic 500. Ollama is exempt (runs locally).
+        cryptic 500. Local providers (ollama, unaware) are exempt (run locally).
         """
         provider = (self.llm_provider or "").lower()
         if provider in _PROVIDERS_REQUIRING_KEY:

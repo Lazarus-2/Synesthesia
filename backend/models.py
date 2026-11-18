@@ -1,5 +1,5 @@
 from datetime import UTC, datetime
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -105,7 +105,7 @@ class SongAnalysisModel(BaseModel):
     instrument_guides: dict[str, InstrumentGuide] = {}
     stems: dict[str, str] = {}
     # Online similar-song recommendations (G4). List of {title,artist,url,image,source,match}.
-    similar_songs: list[dict] = []
+    similar_songs: list[dict[str, Any]] = []
     # Default "ok" backfills pre-existing Mongo documents that were written
     # before the status field existed and therefore lack the key entirely.
     status: Literal["ok", "degraded", "failed"] = "ok"

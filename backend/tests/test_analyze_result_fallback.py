@@ -17,8 +17,11 @@ def _minimal_analyze_json(job_id: str) -> str:
     ).model_dump_json()
 
 
-def test_analyze_serves_cached_result(api_client):
+def test_analyze_serves_cached_result(api_client, mock_mongo):
     job_id = "job-cached"
+    mock_mongo.song_analyses.find_one = AsyncMock(
+        return_value={"_id": job_id, "user_id": None}
+    )
     cached_json = _minimal_analyze_json(job_id)
 
     async def fake_get_cached(jid):

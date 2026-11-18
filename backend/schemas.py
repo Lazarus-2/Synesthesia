@@ -10,7 +10,7 @@ You will add/refine fields as you progress. Start with ChordEvent + SongAnalysis
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field, computed_field, model_validator
 
@@ -96,11 +96,11 @@ class RomanAnalysis(BaseModel):
         default_factory=list,
         description="Time-aligned per-chord entries with full figured-bass data.",
     )
-    cadences: list[dict] = Field(
+    cadences: list[dict[str, Any]] = Field(
         default_factory=list,
         description="Detected cadences: {type: PAC|IAC|half|deceptive|plagal, index: int}",
     )
-    modulations: list[dict] = Field(
+    modulations: list[dict[str, Any]] = Field(
         default_factory=list,
         description="Detected key modulations: {to_key: str, at_index: int}",
     )
@@ -150,7 +150,7 @@ class TheoryExplanation(BaseModel):
         ),
     )
 
-    @computed_field
+    @computed_field  # type: ignore[prop-decorator]
     @property
     def text(self) -> str:
         """Render the structured fields as the Markdown string consumers expect."""
@@ -214,7 +214,7 @@ class SongAnalysis(BaseModel):
 
     # Online similar-song recommendations fetched post-graph (G4).
     # Each item: {title, artist, url, image, source, match}.
-    similar_songs: list[dict] = Field(
+    similar_songs: list[dict[str, Any]] = Field(
         default_factory=list,
         description="Online similar-song recommendations (Last.fm / Deezer).",
     )

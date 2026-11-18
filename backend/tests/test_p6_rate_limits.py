@@ -48,3 +48,10 @@ def test_previously_unprotected_endpoints_now_have_limits():
         "get_analysis",
     ):
         assert callable(getattr(main, fn)), fn
+
+
+def test_rate_limiter_in_memory_fallback():
+    from backend.ratelimit import limiter
+
+    assert limiter._in_memory_fallback_enabled is True
+    assert limiter._fallback_storage is not None

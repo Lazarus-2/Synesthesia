@@ -46,12 +46,21 @@ def client_as(mock_mongo):
 
 class TestEnforceOwnedReadHelper:
     async def test_anonymous_caller_is_noop(self, mock_mongo):
+        """Anonymous caller on anonymous doc is permitted (REM-01)."""
         from backend.main import _enforce_owned_read
 
-        mock_mongo.song_analyses.find_one = AsyncMock(
-            side_effect=AssertionError("must not query for anonymous caller")
-        )
-        await _enforce_owned_read("job1", None, mock_mongo)  # no raise, no query
+        mock_mongo.song_analyses.find_one = AsyncMock(return_value={"user_id": None})
+        await _enforce_owned_read("job1", None, mock_mongo)
+
+    async def test_anonymous_caller_on_owned_doc_raises_404(self, mock_mongo):
+        """Anonymous caller on owned doc raises 404 (REM-01: no BOLA bypass)."""
+        from fastapi import HTTPException
+        from backend.main import _enforce_owned_read
+
+        mock_mongo.song_analyses.find_one = AsyncMock(return_value={"user_id": "A"})
+        with pytest.raises(HTTPException) as ei:
+            await _enforce_owned_read("job1", None, mock_mongo)
+        assert ei.value.status_code == 404
 
     async def test_owner_allowed(self, mock_mongo):
         from backend.main import _enforce_owned_read
@@ -120,7 +129,10 @@ class TestMidiSymlinkGuard:
         # upload dir — the resolve().relative_to guard must reject it.
         outside = tmp_path / "secret.wav"
         outside.write_bytes(b"RIFFsecret")
-        (upload / "symjob_song.wav").symlink_to(outside)
+        try:
+            (upload / "symjob_song.wav").symlink_to(outside)
+        except OSError:
+            pytest.skip("Creating filesystem symlinks requires elevated privileges on Windows")
 
         mock_mongo.song_analyses.find_one = AsyncMock(return_value={"user_id": None})
         c = client_as(None)
@@ -146,3 +158,18 @@ class TestAudioOwnership:
         c = client_as(None)  # anonymous / public
         resp = c.get("/api/v1/audio/job1")
         assert resp.status_code == 200
+
+    @pytest.mark.parametrize("bad_job_id", ["*", "?", "job*", "[abc]", "../etc", "\\..\\windows"])
+    def test_wildcards_and_traversal_rejected(self, client_as, bad_job_id):
+        c = client_as(None)
+        resp = c.get(f"/api/v1/audio/{bad_job_id}")
+        assert resp.status_code == 404
+
+    @pytest.mark.parametrize("invalid_id", ["*", "a*b", "?", "[x]", "", "a/b", "a\\b", "..", "x" * 65])
+    def test_reject_job_id_traversal_invalids(self, invalid_id):
+        from fastapi import HTTPException
+        from backend.api_common import _reject_job_id_traversal
+
+        with pytest.raises(HTTPException) as exc:
+            _reject_job_id_traversal(invalid_id)
+        assert exc.value.status_code == 404

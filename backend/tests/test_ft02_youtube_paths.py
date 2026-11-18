@@ -9,6 +9,7 @@ state threading only.
 from __future__ import annotations
 
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -180,7 +181,7 @@ class TestServeEndpointsResolveYouTubeJob:
     endpoints must all resolve files under {job_id}."""
 
     @pytest.fixture
-    def youtube_layout(self, monkeypatch, tmp_path):
+    def youtube_layout(self, monkeypatch, tmp_path, mock_mongo):
         """Lay down the files an ingested YouTube job leaves on disk:
         uploads/{job_id}_{video_id}.mp3 and stems/{job_id}/{stem}.wav."""
         from backend.config import get_settings
@@ -197,6 +198,9 @@ class TestServeEndpointsResolveYouTubeJob:
         settings = get_settings()
         monkeypatch.setattr(settings, "audio_upload_dir", uploads, raising=False)
         monkeypatch.setattr(settings, "stems_dir", stems, raising=False)
+        mock_mongo.song_analyses.find_one = AsyncMock(
+            return_value={"_id": "job-abc", "user_id": None}
+        )
         return {"job_id": "job-abc", "uploads": uploads, "stems": stems}
 
     def test_serve_audio_resolves_youtube_job(self, api_client, youtube_layout):

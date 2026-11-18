@@ -15,7 +15,7 @@ so the setup is hermetic and quick.
 from __future__ import annotations
 
 import os
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -44,14 +44,19 @@ class TestHealth:
         assert r.status_code == 200
         assert r.json() == {"status": "ok"}
 
-    def test_readiness_ok_when_deps_up(self, api_client, mock_mongo):
+    def test_readiness_ok_when_deps_up(self, api_client, mock_mongo, monkeypatch):
+        from backend.services.cache import cache
+
+        monkeypatch.setattr(cache, "ping", AsyncMock(return_value=True))
         mock_mongo.command = AsyncMock(return_value={"ok": 1})
         r = api_client.get("/health/ready")
         assert r.status_code == 200
         body = r.json()
         assert body["status"] == "ok"
         assert "mongodb" in body["checks"]
+        assert body["checks"]["mongodb"]["ok"] is True
         assert "redis" in body["checks"]
+        assert body["checks"]["redis"]["ok"] is True
 
     def test_readiness_degraded_when_mongo_down(self, api_client, mock_mongo):
         mock_mongo.command = AsyncMock(side_effect=RuntimeError("conn refused"))
@@ -185,6 +190,14 @@ class TestLibrary:
         r = api_client.get("/api/v1/library?limit=999&offset=0")
         assert r.status_code == 200
         assert r.json()["limit"] <= 100
+
+    def test_library_anonymous_queries_only_public_analyses(self, api_client, mock_mongo):
+        mock_mongo.song_analyses.count_documents = AsyncMock(return_value=0)
+        r = api_client.get("/api/v1/library")
+        assert r.status_code == 200
+        mock_mongo.song_analyses.count_documents.assert_called_once_with({"user_id": None})
+        call_args = mock_mongo.song_analyses.find.call_args
+        assert call_args[0][0] == {"user_id": None}
 
 
 class TestShare:
@@ -385,3 +398,31 @@ class TestAnalyzeUrlValidation:
         )
         assert r.status_code == 400
         assert "Provide either" in r.json()["message"]
+
+    def test_spotify_track_uri_accepted_at_preflight(self, api_client, mock_mongo, monkeypatch):
+        import backend.main as main_mod
+
+        monkeypatch.setattr(main_mod.run_analysis_pipeline, "kiq", AsyncMock())
+        r = api_client.post(
+            "/api/v1/analyze",
+            data={
+                "youtube_url": "spotify:track:3n3Ppam7vgaVa1iaRUc9Lp",
+                "instrument": "guitar",
+                "difficulty": "beginner",
+            },
+        )
+        assert r.status_code == 200
+        assert r.json()["status"] == "queued"
+
+    def test_invalid_spotify_uri_rejected(self, api_client, mock_mongo):
+        del mock_mongo
+        r = api_client.post(
+            "/api/v1/analyze",
+            data={
+                "youtube_url": "spotify:album:1234567890123456789012",
+                "instrument": "guitar",
+                "difficulty": "beginner",
+            },
+        )
+        assert r.status_code == 400
+        assert "Invalid Spotify URI" in r.json()["message"]

@@ -54,3 +54,19 @@ def test_csp_present_when_configured(api_client):
         else:
             os.environ["CONTENT_SECURITY_POLICY"] = prior
         get_settings.cache_clear()
+
+
+def test_cors_preflight_allows_put_delete_and_head(api_client):
+    import pytest
+
+    for method in ["PUT", "DELETE", "HEAD"]:
+        resp = api_client.options(
+            "/api/v1/collections/col123",
+            headers={
+                "Origin": "http://localhost:3001",
+                "Access-Control-Request-Method": method,
+            },
+        )
+        assert resp.status_code == 200
+        allowed = resp.headers.get("access-control-allow-methods", "")
+        assert method in allowed

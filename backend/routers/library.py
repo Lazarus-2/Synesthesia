@@ -62,9 +62,11 @@ async def list_library(
     }
     query: dict = {}
     if principal is not None:
-        # Authenticated: only this user's analyses. (Anonymous mode leaves the
-        # query open so a local single-tenant deployment still lists everything.)
+        # Authenticated: only this user's analyses.
         query["user_id"] = principal.user_id
+    else:
+        # Anonymous: only public anonymous analyses (REM-01: prevents library enumeration).
+        query["user_id"] = None
     total = await db.song_analyses.count_documents(query)
     cursor = (
         db.song_analyses.find(query, projection).sort("created_at", -1).skip(offset).limit(limit)

@@ -2,13 +2,14 @@
 Multi-provider LLM factory with native provider support and fallback chains.
 Vault ref: 05-Production-Systems/02-Latency-Cost-Quality.md
 
-Supports 6 providers:
+Supports 7 providers:
   - 'openai':     Native ChatOpenAI (GPT-5.x family)
   - 'anthropic':  Native ChatAnthropic (Claude Sonnet 4 / Opus 4)
   - 'gemini':     Native ChatGoogleGenerativeAI (Gemini 3.x)
   - 'groq':       OpenAI-compat (Llama 3.3 on Groq LPU)
   - 'openrouter': OpenAI-compat (multi-model aggregator)
   - 'ollama':     OpenAI-compat (local Qwen3, Gemma4, etc.)
+  - 'unaware':    OpenAI-compat (local UnAware infrastructure via Command-Bridge, Cortex Strata, Colibri, llama-server)
 
 Fallback observability (Plan 2 B5)
 ----------------------------------
@@ -147,7 +148,136 @@ _PROVIDER_DEFAULTS: dict[str, str] = {
     # free pool 429s frequently.
     "openrouter": "openai/gpt-oss-20b:free",
     "ollama": "qwen3:8b",
+    "unaware": "qwen3.8-flash-next-coder-iq1_m",
 }
+
+
+# UnAware Local LLM Endpoints in strict priority order (Milestone 4 / R4):
+# 1) Command-Bridge Prefix Stability Shim (:8001)
+# 2) Cortex Strata Engine (:8082)
+# 3) Colibri Engine (:8000)
+# 4) llama-server (:9931)
+# 5) Ollama fallback (:11434)
+LOCAL_ENDPOINTS: list[dict[str, Any]] = [
+    {
+        "name": "Command-Bridge Prefix Stability Shim",
+        "base_url": "http://127.0.0.1:8001/v1",
+        "default_model": "qwen3.8-flash-next-coder-iq1_m",
+        "api_key": "sk-9router-local",
+        "detect_model": False,
+    },
+    {
+        "name": "Cortex Strata Engine",
+        "base_url": "http://127.0.0.1:8082/v1",
+        "default_model": "qwen3.8-flash-next-coder-iq1_m",
+        "api_key": "sk-9router-local",
+        "detect_model": False,
+    },
+    {
+        "name": "Colibri Engine",
+        "base_url": "http://127.0.0.1:8000/v1",
+        "default_model": "qwen3-coder-30b-a3b-colibri",
+        "api_key": "local",
+        "detect_model": False,
+    },
+    {
+        "name": "llama-server",
+        "base_url": "http://127.0.0.1:9931/v1",
+        "default_model": "qwen3-coder-30b-a3b-colibri",
+        "api_key": "local",
+        "detect_model": True,
+    },
+    {
+        "name": "Ollama fallback",
+        "base_url": "http://127.0.0.1:11434/v1",
+        "default_model": "qwen3:8b",
+        "api_key": "not-needed",
+        "detect_model": False,
+    },
+]
+
+
+def probe_endpoint(
+    base_url: str,
+    timeout: float = 0.5,
+    api_key: str = "",
+) -> tuple[bool, list[str]]:
+    """Probe an OpenAI-compatible HTTP endpoint.
+
+    Returns (is_alive, model_ids).
+    """
+    import httpx
+
+    headers: dict[str, str] = {}
+    if api_key and api_key not in ("local", "not-needed"):
+        headers["Authorization"] = f"Bearer {api_key}"
+
+    models_url = f"{base_url.rstrip('/')}/models"
+    try:
+        resp = httpx.get(models_url, timeout=timeout, headers=headers)
+        if 200 <= resp.status_code < 300:
+            found_models: list[str] = []
+            try:
+                data = resp.json()
+                if isinstance(data, dict) and "data" in data and isinstance(data["data"], list):
+                    for item in data["data"]:
+                        if isinstance(item, dict) and "id" in item and item["id"]:
+                            found_models.append(str(item["id"]))
+            except Exception:
+                pass
+            return True, found_models
+    except Exception:
+        pass
+
+    # Secondary check on health/root if /models 404s but server is up
+    try:
+        root_url = base_url.rstrip("/")
+        if root_url.endswith("/v1"):
+            root_url = root_url[:-3]
+        resp = httpx.get(f"{root_url}/health", timeout=timeout)
+        if 200 <= resp.status_code < 300:
+            return True, []
+    except Exception:
+        pass
+
+    return False, []
+
+
+def auto_detect_local_llm_endpoint(
+    timeout: float = 0.5,
+    endpoints: list[dict[str, Any]] | None = None,
+) -> tuple[str, str, str] | None:
+    """Probe local LLM endpoints in strict priority order:
+    1) http://127.0.0.1:8001/v1 (Command-Bridge Prefix Stability Shim) -> model qwen3.8-flash-next-coder-iq1_m, key sk-9router-local
+    2) http://127.0.0.1:8082/v1 (Cortex Strata Engine) -> model qwen3.8-flash-next-coder-iq1_m, key sk-9router-local
+    3) http://127.0.0.1:8000/v1 (Colibri Engine) -> model qwen3-coder-30b-a3b-colibri, key local
+    4) http://127.0.0.1:9931/v1 (llama-server) -> model detected via /v1/models (or fallback qwen3-coder-30b-a3b-colibri), key local
+    5) http://127.0.0.1:11434/v1 (Ollama fallback) -> model qwen3:8b, key not-needed
+
+    Returns:
+        (base_url, model_name, api_key) of the first reachable endpoint, or None if none are reachable.
+    """
+    candidates = endpoints if endpoints is not None else LOCAL_ENDPOINTS
+    for candidate in candidates:
+        base_url = candidate["base_url"]
+        default_model = candidate["default_model"]
+        api_key = candidate["api_key"]
+        detect_model = candidate.get("detect_model", False)
+
+        alive, models = probe_endpoint(base_url, timeout=timeout, api_key=api_key)
+        if alive:
+            chosen_model = default_model
+            if detect_model and models:
+                chosen_model = models[0]
+            logger.info(
+                "Local LLM auto-detected: %s at %s (model=%s)",
+                candidate.get("name", "endpoint"),
+                base_url,
+                chosen_model,
+            )
+            return base_url, chosen_model, api_key
+
+    return None
 
 
 # Bound every LLM call so a hung/slow provider can't wedge the worker's event
@@ -257,11 +387,42 @@ def _build_provider_llm(
     elif provider == "ollama":
         from langchain_openai import ChatOpenAI
 
+        s = get_settings()
+        base_url = s.llm_base_url or "http://localhost:11434/v1"
         return ChatOpenAI(
             model=resolved_model,
             temperature=temperature,
             api_key="not-needed",  # placeholder; Ollama doesn't auth
-            base_url="http://localhost:11434/v1",
+            base_url=base_url,
+            timeout=_LLM_TIMEOUT_S,
+            max_retries=_LLM_MAX_RETRIES,
+        )
+
+    elif provider == "unaware":
+        from langchain_openai import ChatOpenAI
+
+        s = get_settings()
+        if s.llm_base_url:
+            base_url = s.llm_base_url
+            model_name = model or s.model_name or _PROVIDER_DEFAULTS.get("unaware", "qwen3.8-flash-next-coder-iq1_m")
+            resolved_key = api_key or "sk-9router-local"
+        else:
+            detected = auto_detect_local_llm_endpoint() if s.auto_detect_local_llm else None
+            if detected:
+                det_url, det_model, det_key = detected
+                base_url = det_url
+                model_name = model or s.model_name or det_model
+                resolved_key = api_key or det_key
+            else:
+                base_url = "http://127.0.0.1:8001/v1"
+                model_name = model or s.model_name or _PROVIDER_DEFAULTS.get("unaware", "qwen3.8-flash-next-coder-iq1_m")
+                resolved_key = api_key or "sk-9router-local"
+
+        return ChatOpenAI(
+            model=model_name,
+            temperature=temperature,
+            api_key=resolved_key,
+            base_url=base_url,
             timeout=_LLM_TIMEOUT_S,
             max_retries=_LLM_MAX_RETRIES,
         )
@@ -269,7 +430,7 @@ def _build_provider_llm(
     else:
         raise ValueError(
             f"Unknown LLM provider {provider!r}. "
-            f"Supported: openai, anthropic, gemini, groq, openrouter, ollama."
+            f"Supported: openai, anthropic, gemini, groq, openrouter, ollama, unaware."
         )
 
 
@@ -283,6 +444,7 @@ def _get_api_key(provider: str) -> str:
         "groq": s.groq_api_key,
         "openrouter": s.openrouter_api_key,
         "ollama": "",  # Ollama runs locally and doesn't auth
+        "unaware": "",  # Local sovereign gateway, api_key resolved via candidate or override
     }
     return key_map.get(provider, "")
 
@@ -471,3 +633,84 @@ def build_structured_llm(schema: Any, temperature: float = 0.2) -> Runnable:
         return model.with_structured_output(schema, method="function_calling")
 
     return _bind_before_fallback(build_primary, build_fallback, transform=_transform)
+
+
+def get_chat_model(
+    provider: str | None = None,
+    model: str | None = None,
+    temperature: float = 0.7,
+    **kwargs: Any,
+) -> BaseChatModel:
+    """Instantiate and return a Chat model for the resolved provider.
+
+    Wires 'unaware' provider and local auto-detection:
+    - When provider == 'unaware', or when auto_detect_local_llm=True and a local
+      endpoint is detected, returns LangChain's ChatOpenAI targeting the local endpoint.
+    - If settings.llm_base_url is configured, prioritizes llm_base_url over auto-detection.
+    - Otherwise delegates to _build_provider_llm.
+    """
+    s = get_settings()
+    req_provider = (provider or "").lower()
+
+    # Check if this request should use unaware / local endpoint
+    is_unaware = (req_provider == "unaware") or (
+        not req_provider and (s.llm_provider or "").lower() == "unaware"
+    )
+
+    if is_unaware or (not req_provider and s.auto_detect_local_llm):
+        from langchain_openai import ChatOpenAI
+
+        # 1. Check explicit llm_base_url override first
+        if s.llm_base_url:
+            resolved_base_url = s.llm_base_url
+            resolved_model = model or s.model_name or "qwen3.8-flash-next-coder-iq1_m"
+            resolved_api_key = kwargs.get("api_key") or "sk-9router-local"
+            return ChatOpenAI(
+                model=resolved_model,
+                temperature=temperature,
+                api_key=resolved_api_key,
+                base_url=resolved_base_url,
+                timeout=kwargs.get("timeout", _LLM_TIMEOUT_S),
+                max_retries=kwargs.get("max_retries", _LLM_MAX_RETRIES),
+            )
+
+        # 2. Check auto-detection if enabled or if unaware
+        detected = (
+            auto_detect_local_llm_endpoint() if (s.auto_detect_local_llm or is_unaware) else None
+        )
+        if detected is not None:
+            det_url, det_model, det_key = detected
+            resolved_base_url = det_url
+            resolved_model = model or s.model_name or det_model
+            resolved_api_key = kwargs.get("api_key") or det_key
+            return ChatOpenAI(
+                model=resolved_model,
+                temperature=temperature,
+                api_key=resolved_api_key,
+                base_url=resolved_base_url,
+                timeout=kwargs.get("timeout", _LLM_TIMEOUT_S),
+                max_retries=kwargs.get("max_retries", _LLM_MAX_RETRIES),
+            )
+
+        # 3. If explicitly unaware but no endpoint detected, use top candidate default
+        if is_unaware:
+            return ChatOpenAI(
+                model=model or s.model_name or "qwen3.8-flash-next-coder-iq1_m",
+                temperature=temperature,
+                api_key=kwargs.get("api_key") or "sk-9router-local",
+                base_url="http://127.0.0.1:8001/v1",
+                timeout=kwargs.get("timeout", _LLM_TIMEOUT_S),
+                max_retries=kwargs.get("max_retries", _LLM_MAX_RETRIES),
+            )
+
+    # Otherwise delegate to _build_provider_llm
+    resolved_provider = req_provider or (s.llm_provider or "ollama").lower()
+    resolved_model = model or s.model_name
+    api_key = kwargs.get("api_key") or _get_api_key(resolved_provider)
+    return _build_provider_llm(
+        provider=resolved_provider,
+        model=resolved_model,
+        temperature=temperature,
+        api_key=api_key,
+    )
+
