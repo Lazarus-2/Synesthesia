@@ -11,25 +11,27 @@
 import React, { useEffect, useRef } from "react";
 import { useAppStore } from "../store/useAppStore";
 import { useAnalysisStore } from "../store/useAnalysisStore";
+import dynamic from "next/dynamic";
 import { useAuthStore } from "../store/useAuthStore";
 import { UploadModal } from "../components/Upload/UploadModal";
 import { AnalyzingView } from "../components/Analysis/AnalyzingView";
 import { Header } from "../components/Layout/Header";
-import { WaveformPlayer } from "../components/Player/WaveformPlayer";
-import { RehearseBanner } from "../components/Player/RehearseBanner";
-import { ChordTimeline } from "../components/Analysis/ChordTimeline";
-import { TheoryPanel } from "../components/Analysis/TheoryPanel";
-import { ComparePanel } from "../components/Analysis/ComparePanel";
-import { PlayPanel } from "../components/Player/PlayPanel";
-import { ChatPanel } from "../components/Chat/ChatPanel";
-import { SettingsPanel } from "../components/Settings/SettingsPanel";
-import { StemMixer } from "../components/Player/StemMixer";
 import { BottomBar } from "../components/Player/BottomBar";
 import { ToastContainer } from "../components/Layout/Toast";
-import { LyricsPanel } from "../components/Lyrics/LyricsPanel";
-import { AuraRing } from "../components/Synesthesia/AuraRing";
-import { ReharmSandbox } from "../components/Player/ReharmSandbox";
-import { AudioEngine } from "../components/Player/AudioEngine";
+import { RehearseBanner } from "../components/Player/RehearseBanner";
+
+const WaveformPlayer = dynamic(() => import("../components/Player/WaveformPlayer").then((m) => m.WaveformPlayer), { ssr: false });
+const ChordTimeline = dynamic(() => import("../components/Analysis/ChordTimeline").then((m) => m.ChordTimeline), { ssr: false });
+const TheoryPanel = dynamic(() => import("../components/Analysis/TheoryPanel").then((m) => m.TheoryPanel), { ssr: false });
+const ComparePanel = dynamic(() => import("../components/Analysis/ComparePanel").then((m) => m.ComparePanel), { ssr: false });
+const PlayPanel = dynamic(() => import("../components/Player/PlayPanel").then((m) => m.PlayPanel), { ssr: false });
+const ChatPanel = dynamic(() => import("../components/Chat/ChatPanel").then((m) => m.ChatPanel), { ssr: false });
+const SettingsPanel = dynamic(() => import("../components/Settings/SettingsPanel").then((m) => m.SettingsPanel), { ssr: false });
+const StemMixer = dynamic(() => import("../components/Player/StemMixer").then((m) => m.StemMixer), { ssr: false });
+const LyricsPanel = dynamic(() => import("../components/Lyrics/LyricsPanel").then((m) => m.LyricsPanel), { ssr: false });
+const AuraRing = dynamic(() => import("../components/Synesthesia/AuraRing").then((m) => m.AuraRing), { ssr: false });
+const ReharmSandbox = dynamic(() => import("../components/Player/ReharmSandbox").then((m) => m.ReharmSandbox), { ssr: false });
+const AudioEngine = dynamic(() => import("../components/Player/AudioEngine").then((m) => m.AudioEngine), { ssr: false });
 
 const RIGHT_TABS = [
   { id: "play" as const, label: "PLAY" },

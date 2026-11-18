@@ -24,10 +24,23 @@ const FunctionPill: React.FC<{ fn: string }> = ({ fn }) => {
     secondary_dominant:"bg-yellow-400/20 text-yellow-300",
     chromatic:         "bg-blue-400/20 text-blue-300",
   };
+  const glyphMap: Record<string, string> = {
+    tonic: "●",
+    supertonic: "■",
+    mediant: "◆",
+    subdominant: "■",
+    dominant: "▲",
+    submediant: "◆",
+    leading_tone: "▲",
+    secondary_dominant: "★",
+    chromatic: "✦",
+  };
   const cls = colorMap[fn] ?? "bg-white/10 text-on-surface-variant";
+  const glyph = glyphMap[fn] ?? "•";
   return (
-    <span className={`text-[9px] font-semibold uppercase tracking-wide px-1.5 py-0.5 rounded-full ${cls}`}>
-      {fn.replace("_", " ")}
+    <span className={`inline-flex items-center gap-1 text-[9px] font-semibold uppercase tracking-wide px-1.5 py-0.5 rounded-full ${cls}`}>
+      <span aria-hidden="true" className="text-[8px] opacity-80">{glyph}</span>
+      <span>{fn.replace("_", " ")}</span>
     </span>
   );
 };
@@ -119,7 +132,7 @@ export const ChordTimeline: React.FC = () => {
   // entryByChordIdx / modulationBeforeIdx are memoized above. Cadence comes
   // from entry.cadence (already time-aligned per-entry by the backend).
 
-  const handleChordClick = (startTime: number, idx: number, e: React.MouseEvent) => {
+  const handleChordClick = (startTime: number, idx: number, e: React.MouseEvent | React.KeyboardEvent) => {
     if (e.shiftKey && analysis?.chords) {
       openReharm(idx, analysis.chords[idx]);
       return;
@@ -147,10 +160,14 @@ export const ChordTimeline: React.FC = () => {
 
               <div
                 ref={isActive ? activeRef : undefined}
-                className={`flex-shrink-0 rounded-lg flex flex-col items-center justify-center cursor-pointer transition-all duration-200 ${
+                role="button"
+                tabIndex={0}
+                aria-label={`Chord ${chord.chord} at ${formatTime(chord.start)}${isActive ? ", current" : ""}`}
+                aria-current={isActive ? "time" : undefined}
+                className={`flex-shrink-0 rounded-lg flex flex-col items-center justify-center cursor-pointer transition-all duration-200 outline-none focus-visible:ring-2 focus-visible:ring-primary ${
                   isActive
                     ? "w-32 bg-surface-container-high border-2 transform scale-105 z-10"
-                    : "w-24 bg-surface-container-high border border-white/5"
+                    : "w-24 bg-surface-container-high border border-white/5 hover:border-white/20"
                 } ${isPast ? "opacity-50 hover:opacity-100" : ""} ${
                   isFuture ? "opacity-70 hover:opacity-100" : ""
                 } p-2 gap-1`}
@@ -165,6 +182,12 @@ export const ChordTimeline: React.FC = () => {
                     : undefined
                 }
                 onClick={(e) => handleChordClick(chord.start, i, e)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    handleChordClick(chord.start, i, e);
+                  }
+                }}
                 title="Click to seek · Shift-click to reharm"
               >
                 <span
