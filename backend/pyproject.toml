@@ -52,6 +52,8 @@ dependencies = [
     # Audio processing (always-on baseline)
     "librosa>=0.10.2",
     "soundfile>=0.12.1",
+    "onnxruntime>=1.18.0",
+    "mido>=1.3.0",
     # 2026 yt-dlp requires the EJS challenge solver against a JS runtime
     # (Deno preferred; Node.js works via ``--js-runtimes node``). Install
     # Deno or pre-existing Node.js separately; pip can't install either.

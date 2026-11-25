@@ -73,6 +73,10 @@ def _heartbeat_key(job_id: str) -> str:
     return f"song:analysis:{job_id}:hb"
 
 
+def _progress_channel(job_id: str) -> str:
+    return f"job:progress:{job_id}"
+
+
 @runtime_checkable
 class JobStore(Protocol):
     """Storage interface for job lifecycle state."""
@@ -83,6 +87,7 @@ class JobStore(Protocol):
     async def is_stale(self, job_id: str, *, timeout_s: int = DEFAULT_HEARTBEAT_TIMEOUT_S) -> bool: ...
     async def cache_response(self, job_id: str, response_json: str) -> None: ...
     async def get_cached_response(self, job_id: str) -> str | None: ...
+    async def publish_progress(self, job_id: str, payload: dict | str) -> None: ...
 
 
 class HybridJobStore:
@@ -104,19 +109,38 @@ class HybridJobStore:
     :meth:`cache_response` for fast subsequent GETs.
     """
 
+    async def publish_progress(self, job_id: str, payload: dict | str) -> None:
+        """Publish serialized progress or terminal result to Redis Pub/Sub."""
+        serialized = payload if isinstance(payload, str) else json.dumps(payload)
+        redis_client = getattr(cache, "redis_client", None)
+        breaker_open = getattr(cache, "_breaker_is_open", lambda: False)()
+        if redis_client is not None and not breaker_open:
+            try:
+                await redis_client.publish(_progress_channel(job_id), serialized)
+            except Exception as e:
+                trip_breaker = getattr(cache, "_trip_breaker", None)
+                if callable(trip_breaker):
+                    trip_breaker(e)
+                logger.debug("Failed to publish progress on channel %s: %s", _progress_channel(job_id), e)
+
     async def set_progress(self, job_id: str, payload: dict) -> None:
+        serialized = json.dumps(payload)
         await cache.set(
-            _progress_key(job_id), json.dumps(payload), ttl_seconds=DEFAULT_PROGRESS_TTL_S
+            _progress_key(job_id), serialized, ttl_seconds=DEFAULT_PROGRESS_TTL_S
         )
         # Every progress write is itself a heartbeat — the worker is alive.
         await self.heartbeat(job_id)
+        # Publish reactively over Redis Pub/Sub
+        await self.publish_progress(job_id, serialized)
 
     async def get_progress(self, job_id: str) -> dict | None:
         raw = await cache.get(_progress_key(job_id))
         if not raw:
             return None
         try:
-            decoded: dict = json.loads(raw)
+            decoded = json.loads(raw)
+            if not isinstance(decoded, dict):
+                return None
             return decoded
         except json.JSONDecodeError:
             logger.warning("malformed progress payload for job %s", job_id)
@@ -144,6 +168,7 @@ class HybridJobStore:
         await cache.set(
             _result_key(job_id), response_json, ttl_seconds=DEFAULT_PROGRESS_TTL_S
         )
+        await self.publish_progress(job_id, response_json)
 
     async def get_cached_response(self, job_id: str) -> str | None:
         return await cache.get(_result_key(job_id))

@@ -19,11 +19,10 @@ from __future__ import annotations
 from unittest.mock import MagicMock, patch
 
 import httpx
-from langchain_openai import ChatOpenAI
 import pytest
+from langchain_openai import ChatOpenAI
 
 from backend.chains.llm_factory import (
-    LOCAL_ENDPOINTS,
     _build_provider_llm,
     auto_detect_local_llm_endpoint,
     build_chat_llm,
@@ -31,8 +30,7 @@ from backend.chains.llm_factory import (
     get_chat_model,
     probe_endpoint,
 )
-from backend.config import Settings, get_settings
-
+from backend.config import Settings
 
 # ---------------------------------------------------------------------------
 # Settings & Key Exemption

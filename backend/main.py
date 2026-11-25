@@ -98,6 +98,7 @@ from backend.routers.auth import login, signup  # noqa: F401  (re-export: test c
 from backend.routers.auth import router as auth_router
 from backend.routers.collections import router as collections_router
 from backend.routers.health import router as health_router
+from backend.routers.jam import router as jam_router
 from backend.routers.library import router as library_router
 from backend.routers.media import (  # noqa: F401  (re-export: test coupling)
     export_midi,
@@ -648,6 +649,28 @@ async def _await_if_needed(value):
     return value
 
 
+@router.post("/jobs/{job_id}/cancel")
+async def cancel_job(
+    job_id: str,
+    principal: Annotated[UserPrincipal | None, Depends(current_user)] = None,
+    db=Depends(get_mongodb),
+):
+    """Cooperatively cancel an in-flight analysis job."""
+    await _enforce_owned_read(job_id, principal, db, allow_missing=True)
+    from backend.services.cancellation import broadcast_cancellation
+
+    job_store = get_job_store()
+    await broadcast_cancellation(job_id)
+    cancel_payload = {
+        "status": "cancelled",
+        "percent": 0,
+        "stage": "Cancelled",
+        "message": "Analysis cancelled by user",
+    }
+    await job_store.set_progress(job_id, cancel_payload)
+    return {"job_id": job_id, "status": "cancelled"}
+
+
 @router.get("/jobs/{job_id}/progress")
 async def get_analysis_progress(
     job_id: str,
@@ -661,139 +684,230 @@ async def get_analysis_progress(
         event: chunk    data: {status, progress, message, ...}   (repeated)
         event: done     data: {job_id, status: "done", ...}      (terminal)
         event: error    data: {code, message}                    (terminal)
+        : heartbeat                                              (keepalive every 15s)
 
-    Successful jobs end with ``done``; downstream LLM failure or worker
-    crash ends with ``error``. The generator also exits promptly once the
-    HTTP client disconnects (``await request.is_disconnected()``) so a
-    closed browser tab doesn't keep us polling Redis for the full lifetime.
-
-    Security (Phase 6 G2): an authenticated caller can't stream another user's
-    OWNED job's progress. ``allow_missing=True`` keeps in-flight jobs (whose
-    final analysis doc isn't written yet) streamable to their owner.
+    Reactive Redis Pub/Sub:
+        Subscribes directly to ``job:progress:{job_id}``, eliminating the
+        polling sleep loop and emitting milestones with sub-millisecond latency.
     """
     await _enforce_owned_read(job_id, principal, db, allow_missing=True)
     job_store = get_job_store()
 
     def _sse_event(event: str, data: dict | str) -> ServerSentEvent:
-        """Build a ``ServerSentEvent`` carrying the same tagged-event wire
-        format the frontend ``consumeSse`` parser expects.
-
-        ``EventSourceResponse`` does the ``event:``/``data:`` line framing
-        itself, so we must hand it a structured ``ServerSentEvent`` (event
-        name + JSON-string payload) rather than a pre-formatted ``_sse_frame``
-        string — passing the raw string would make sse-starlette re-prefix
-        every line with ``data:`` and corrupt the frame. The emitted bytes
-        are ``event: <event>\r\ndata: <json>\r\n\r\n``; ``consumeSse``
-        ``.trim()``s each line, so the ``\r`` is harmless.
-
-        NOTE: for the chat/stream endpoint (StreamingResponse with raw strings)
-        use the module-level :func:`_sse_frame` helper instead.
-        """
         payload = data if isinstance(data, str) else json.dumps(data)
         return ServerSentEvent(event=event, data=payload)
 
-    # _await_if_needed is module-level (see above _sse_frame); reuse it here.
-
     async def event_generator():
-        max_lifetime_s = 30 * 60  # absolute upper bound; protects against bugs
-        elapsed = 0
+        # 1. Immediate initial state check
         last_emitted: str | None = None
-        while elapsed < max_lifetime_s:
-            # Disconnect-detection: exit as soon as the client closes the tab.
-            if await request.is_disconnected():
-                return
+        result_data = await _await_if_needed(job_store.get_cached_response(job_id))
+        if result_data:
+            try:
+                parsed_res = json.loads(result_data)
+                if parsed_res.get("status") == "done":
+                    yield _sse_event("done", parsed_res)
+                    return
+            except Exception:
+                pass
 
-            # FT-03: :result key holds the final AnalyzeResponse; :progress
-            # key holds incremental worker frames.  We must NOT treat a
-            # :result with status "queued" as terminal — that's the stub
-            # written by POST /analyze so GET /analyze/{job_id} responds
-            # immediately.  Only status=="done" on :result ends the stream.
-            result_data = await _await_if_needed(job_store.get_cached_response(job_id))
-            result_status: str | None = None
-            if result_data:
+        get_progress = getattr(job_store, "get_progress", None)
+        if get_progress is not None:
+            prog = await _await_if_needed(get_progress(job_id))
+            if isinstance(prog, dict):
+                serialized_prog = json.dumps(prog)
+                last_emitted = serialized_prog
+                status = prog.get("status")
+                if status == "done":
+                    yield _sse_event("done", prog)
+                    return
+                elif status == "error":
+                    yield _sse_event(
+                        "error",
+                        {
+                            "code": prog.get("code", "ANALYSIS_FAILED"),
+                            "message": prog.get("message", "Analysis failed"),
+                            "job_id": job_id,
+                        },
+                    )
+                    return
+                else:
+                    yield _sse_event("chunk", prog)
+
+        # 2. Reactive Redis Pub/Sub listener with graceful fallback
+
+        channel_name = f"job:progress:{job_id}"
+        use_pubsub = False
+        pubsub = None
+
+        if cache.redis_client is not None and not cache._breaker_is_open():
+            try:
+                pubsub = cache.redis_client.pubsub()
+                await asyncio.wait_for(pubsub.subscribe(channel_name), timeout=0.2)
+                use_pubsub = True
+            except Exception as conn_err:
+                cache._trip_breaker(conn_err)
+                logger.debug("Redis pubsub subscribe failed (%s); using polling fallback", conn_err)
+                use_pubsub = False
+                if pubsub is not None:
+                    try:
+                        if hasattr(pubsub, "aclose"):
+                            await pubsub.aclose()
+                        else:
+                            await pubsub.close()
+                    except Exception:
+                        pass
+                pubsub = None
+
+        if use_pubsub and pubsub is not None:
+            try:
+                while True:
+                    if await request.is_disconnected():
+                        return
+
+                    try:
+                        msg = await asyncio.wait_for(
+                            pubsub.get_message(ignore_subscribe_messages=True, timeout=1.0),
+                            timeout=15.0,
+                        )
+                    except TimeoutError:
+                        # 15s keepalive heartbeat
+                        if await request.is_disconnected():
+                            return
+                        stale = job_store.is_stale(job_id, timeout_s=DEFAULT_HEARTBEAT_TIMEOUT_S)
+                        if await _await_if_needed(stale):
+                            yield _sse_event(
+                                "error",
+                                {
+                                    "code": "WORKER_STALE",
+                                    "message": (
+                                        f"Analysis worker has not reported in "
+                                        f"{DEFAULT_HEARTBEAT_TIMEOUT_S}s — likely crashed."
+                                    ),
+                                    "job_id": job_id,
+                                },
+                            )
+                            return
+                        yield ServerSentEvent(comment="heartbeat")
+                        continue
+
+                    if msg is None:
+                        await asyncio.sleep(0.05)
+                        continue
+
+                    raw_data = msg.get("data")
+                    if not raw_data:
+                        continue
+
+                    try:
+                        parsed = json.loads(raw_data) if isinstance(raw_data, str) else raw_data
+                    except Exception:
+                        yield _sse_event("chunk", raw_data)
+                        continue
+
+                    status = parsed.get("status") if isinstance(parsed, dict) else None
+                    if status == "done":
+                        yield _sse_event("done", parsed)
+                        return
+                    elif status == "error":
+                        yield _sse_event(
+                            "error",
+                            {
+                                "code": parsed.get("code", "ANALYSIS_FAILED") if isinstance(parsed, dict) else "ANALYSIS_FAILED",
+                                "message": parsed.get("message", "Analysis failed") if isinstance(parsed, dict) else "Analysis failed",
+                                "job_id": job_id,
+                            },
+                        )
+                        return
+                    else:
+                        yield _sse_event("chunk", parsed)
+            finally:
                 try:
-                    result_status = json.loads(result_data).get("status")
-                except (json.JSONDecodeError, AttributeError):
-                    result_status = None
+                    await pubsub.unsubscribe(channel_name)
+                    if hasattr(pubsub, "aclose"):
+                        await pubsub.aclose()
+                    else:
+                        await pubsub.close()
+                except Exception:
+                    pass
+        else:
+            # Fallback path when Redis is unavailable (e.g. memory-only test mocks)
+            max_lifetime_s = 30 * 60
+            elapsed = 0
+            while elapsed < max_lifetime_s:
+                if await request.is_disconnected():
+                    return
 
-            if result_data and result_status == "done":
-                # Job is done — emit the terminal frame immediately without
-                # touching :progress or the heartbeat key.
-                cached_data = result_data
-                job_finished = True
-            else:
-                # :result is absent or not yet "done" (e.g. status="queued").
-                # Read the incremental progress frame the worker writes via
-                # _progress() → job_store.set_progress() → :progress key.
-                # ``get_progress`` may be absent on minimal test stubs; treat
-                # that as "no incremental frame yet" rather than crashing.
-                get_progress = getattr(job_store, "get_progress", None)
+                result_data = await _await_if_needed(job_store.get_cached_response(job_id))
+                result_status = None
+                if result_data:
+                    try:
+                        parsed_res = json.loads(result_data)
+                        if isinstance(parsed_res, dict):
+                            result_status = parsed_res.get("status")
+                    except Exception:
+                        pass
+
+                if result_data and result_status == "done":
+                    yield _sse_event("done", json.loads(result_data))
+                    return
+
+                get_progress_fn = getattr(job_store, "get_progress", None)
                 progress_data = (
-                    await _await_if_needed(get_progress(job_id))
-                    if get_progress is not None
+                    await _await_if_needed(get_progress_fn(job_id))
+                    if get_progress_fn is not None
                     else None
                 )
                 cached_data = json.dumps(progress_data) if progress_data else None
-                # Only error frames on :progress terminate the stream —
-                # the worker crash path writes status="error" via _progress().
-                job_finished = bool(progress_data and progress_data.get("status") == "error")
+                job_finished = bool(isinstance(progress_data, dict) and progress_data.get("status") == "error")
 
-            if cached_data and cached_data != last_emitted:
-                last_emitted = cached_data
-                try:
+                if cached_data and cached_data != last_emitted:
+                    last_emitted = cached_data
                     parsed = json.loads(cached_data)
-                except json.JSONDecodeError:
-                    yield _sse_event("chunk", cached_data)
-                    await asyncio.sleep(1.0)
-                    elapsed += 1
-                    continue
+                    status = parsed.get("status") if isinstance(parsed, dict) else None
+                    if status == "done":
+                        yield _sse_event("done", parsed)
+                        return
+                    if status == "error":
+                        yield _sse_event(
+                            "error",
+                            {
+                                "code": parsed.get("code", "ANALYSIS_FAILED"),
+                                "message": parsed.get("message", "Analysis failed"),
+                                "job_id": job_id,
+                            },
+                        )
+                        return
+                    yield _sse_event("chunk", parsed)
 
-                status = parsed.get("status")
-                if status == "done":
-                    yield _sse_event("done", parsed)
-                    return
-                if status == "error":
-                    yield _sse_event(
-                        "error",
-                        {
-                            "code": parsed.get("code", "ANALYSIS_FAILED"),
-                            "message": parsed.get("message", "Analysis failed"),
-                            "job_id": job_id,
-                        },
-                    )
-                    return
-                yield _sse_event("chunk", parsed)
+                if not job_finished:
+                    stale = job_store.is_stale(job_id, timeout_s=DEFAULT_HEARTBEAT_TIMEOUT_S)
+                    if await _await_if_needed(stale):
+                        yield _sse_event(
+                            "error",
+                            {
+                                "code": "WORKER_STALE",
+                                "message": (
+                                    f"Analysis worker has not reported in "
+                                    f"{DEFAULT_HEARTBEAT_TIMEOUT_S}s — likely crashed."
+                                ),
+                                "job_id": job_id,
+                            },
+                        )
+                        return
 
-            # Only create+await the is_stale coroutine when the job is NOT
-            # finished — avoids an unawaited-coroutine RuntimeWarning and
-            # the 30-min spin that would otherwise continue after "done".
-            if not job_finished:
-                stale = job_store.is_stale(job_id, timeout_s=DEFAULT_HEARTBEAT_TIMEOUT_S)
-                if await _await_if_needed(stale):
-                    yield _sse_event(
-                        "error",
-                        {
-                            "code": "WORKER_STALE",
-                            "message": (
-                                f"Analysis worker has not reported in "
-                                f"{DEFAULT_HEARTBEAT_TIMEOUT_S}s — likely crashed."
-                            ),
-                            "job_id": job_id,
-                        },
-                    )
-                    return
+                await asyncio.sleep(1.0)
+                elapsed += 1
+                if elapsed % 15 == 0:
+                    yield ServerSentEvent(comment="heartbeat")
 
-            await asyncio.sleep(1.0)
-            elapsed += 1
-
-        yield _sse_event(
-            "error",
-            {
-                "code": "JOB_LIFETIME_EXCEEDED",
-                "message": "Analysis exceeded maximum lifetime of 30 minutes.",
-                "job_id": job_id,
-            },
-        )
+            yield _sse_event(
+                "error",
+                {
+                    "code": "JOB_LIFETIME_EXCEEDED",
+                    "message": "Analysis exceeded maximum lifetime of 30 minutes.",
+                    "job_id": job_id,
+                },
+            )
 
     return EventSourceResponse(
         event_generator(),
@@ -1063,6 +1177,7 @@ for _domain_router in (
     search_lyrics_router,
     share_router,
     media_router,
+    jam_router,
 ):
     app.include_router(_domain_router, prefix="/api/v1")
     app.include_router(_domain_router)

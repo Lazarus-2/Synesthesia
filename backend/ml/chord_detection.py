@@ -250,41 +250,70 @@ def _segments_to_events(
 def detect_chords(
     audio_path: str | Path, beats: list[float] | None = None
 ) -> list[ChordEvent]:
-    """Return the song's ChordEvents via template matching on CQT chroma.
+    """Return the song's ChordEvents.
 
-    When ``beats`` (ascending beat times from the beat tracker) pass the
-    sanity gate, chroma is averaged per beat segment and events land on
-    beat boundaries; otherwise the frame-level path with majority-vote
-    smoothing runs.
+    Routes through BtcOnnxEngine (BTC 170-class chord recognition with DirectML/CUDA/CPU priority)
+    as primary. Falls back to existing Librosa chromagram / template detection if the BTC ONNX model
+    is unavailable or fails.
     """
-    import librosa
-
-    hop_length = 512
+    # Primary: BtcOnnxEngine
     try:
+        from backend.ml.btc_onnx import BtcOnnxEngine
+
+        btc_engine = BtcOnnxEngine()
+        if btc_engine.is_available():
+            logger.info("Running BtcOnnxEngine on %s (providers=%s)", audio_path, btc_engine.providers)
+            segments = btc_engine.predict_chords(audio_path, beats=beats)
+            if segments:
+                return [s.to_chord_event() for s in segments]
+    except Exception as btc_err:
+        logger.warning(
+            "BtcOnnxEngine failed or unavailable: %s. Falling back to Librosa chromagram detection.",
+            btc_err,
+        )
+
+    # Fallback 1: Existing Librosa chromagram + weighted template matching
+    try:
+        import librosa
+
+        hop_length = 512
         y, sr = librosa.load(str(audio_path), sr=22050, duration=MAX_AUDIO_DURATION_S)
         y_harmonic, _ = librosa.effects.hpss(y)
         chroma = librosa.feature.chroma_cqt(y=y_harmonic, sr=sr, hop_length=hop_length)
         rms = librosa.feature.rms(y=y_harmonic, hop_length=hop_length)[0]
-    except Exception as e:
-        logger.warning("Chord detection failed for %s: %s", audio_path, e)
-        return []
 
-    num_frames = chroma.shape[1]
-    time_per_frame = hop_length / sr
-    duration = num_frames * time_per_frame
+        num_frames = chroma.shape[1]
+        time_per_frame = hop_length / sr
+        duration = num_frames * time_per_frame
 
-    if beats and _beats_are_sane(beats, duration):
-        labeled, boundaries = classify_beat_segments(
-            chroma, beats, time_per_frame, rms=rms
-        )
-    else:
-        if beats:
-            logger.info(
-                "Beat-sync gate rejected %d beats for %s; frame-level decode",
-                len(beats),
-                audio_path,
+        if beats and _beats_are_sane(beats, duration):
+            labeled, boundaries = classify_beat_segments(
+                chroma, beats, time_per_frame, rms=rms
             )
-        labeled = _smooth_frames(classify_frames(chroma, rms=rms))
-        boundaries = [i * time_per_frame for i in range(num_frames + 1)]
+        else:
+            if beats:
+                logger.info(
+                    "Beat-sync gate rejected %d beats for %s; frame-level decode",
+                    len(beats),
+                    audio_path,
+                )
+            labeled = _smooth_frames(classify_frames(chroma, rms=rms))
+            boundaries = [i * time_per_frame for i in range(num_frames + 1)]
 
-    return _segments_to_events(labeled, boundaries)
+        return _segments_to_events(labeled, boundaries)
+    except (ImportError, ModuleNotFoundError) as lib_err:
+        logger.info("Librosa not installed (%s); trying BTC CQT rule-based engine.", lib_err)
+    except Exception as e:
+        logger.warning("Librosa chromagram chord detection failed: %s. Trying BTC CQT engine.", e)
+
+    # Fallback 2: BtcOnnxEngine rule-based CQT inference
+    try:
+        from backend.ml.btc_onnx import BtcOnnxEngine
+
+        fallback_engine = BtcOnnxEngine()
+        logger.info("Running BTC rule-based CQT engine on %s", audio_path)
+        segments = fallback_engine.predict_chords(audio_path, beats=beats)
+        return [s.to_chord_event() for s in segments]
+    except Exception as fb_err:
+        logger.error("All chord detection engines failed for %s: %s", audio_path, fb_err, exc_info=True)
+        return []

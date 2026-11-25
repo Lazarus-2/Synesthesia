@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from functools import lru_cache
 from pathlib import Path
+from typing import Literal
 
 from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -69,6 +70,9 @@ class Settings(BaseSettings):
     sentry_environment: str = "development"
 
     # --- Data Stores ---
+    database_backend: Literal["mongodb", "sqlite"] = "mongodb"
+    sqlite_db_path: str = "synesthesia.db"
+    duckdb_path: str = ":memory:"
     redis_url: str = "redis://localhost:6379/0"
     database_url: str = "sqlite:///./storage/synesthesia.db"
     mongo_uri: str = "mongodb://localhost:27017"

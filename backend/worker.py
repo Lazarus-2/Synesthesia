@@ -26,6 +26,8 @@ import os
 from taskiq import SimpleRetryMiddleware, TaskiqEvents, TaskiqState
 from taskiq_redis import ListQueueBroker, RedisAsyncResultBackend
 
+from backend.services.cancellation import CancellationMiddleware
+
 logger = logging.getLogger(__name__)
 
 redis_url = os.getenv("REDIS_URL", "redis://localhost:6379/0")
@@ -36,6 +38,7 @@ broker = (
     ListQueueBroker(url=redis_url)
     .with_result_backend(result_backend)
     .with_middlewares(
+        CancellationMiddleware(),
         # default_retry_count=3 means a task that opts in with
         # ``retry_on_error=True`` will be re-tried up to 3 times by default;
         # individual tasks can override via the ``max_retries`` label.

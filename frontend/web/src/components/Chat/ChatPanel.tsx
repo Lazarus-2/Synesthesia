@@ -5,6 +5,9 @@ import Link from "next/link";
 import { useChatStore } from "../../store/useChatStore";
 import { useAnalysisStore } from "../../store/useAnalysisStore";
 import { useAuthStore } from "../../store/useAuthStore";
+import { ChordPillWidget } from "./ChordPillWidget";
+import { ProgressionAuditionWidget } from "./ProgressionAuditionWidget";
+import { MeasureLink } from "./MeasureLink";
 
 const SUGGESTED_PROMPTS = [
   "Why does this progression feel sad?",
@@ -21,6 +24,70 @@ function extractSources(content: string): { text: string; sources: string[] } {
   let m: RegExpExecArray | null;
   while ((m = re.exec(content)) !== null) sources.add(m[1].toLowerCase());
   return { text: content.replace(re, "").replace(/\s{2,}/g, " ").trim(), sources: [...sources] };
+}
+
+function parseAttributes(raw: string): Record<string, string> {
+  const attrs: Record<string, string> = {};
+  const attrRe = /([a-zA-Z0-9_-]+)=(?:"([^"]*)"|'([^']*)'|([^\s}]+))/g;
+  let m: RegExpExecArray | null;
+  while ((m = attrRe.exec(raw)) !== null) {
+    const key = m[1];
+    const val = m[2] ?? m[3] ?? m[4] ?? "";
+    attrs[key] = val;
+  }
+  return attrs;
+}
+
+const WIDGET_SPLIT_REGEX = /(::chord-pill\{[^}]+\}|::progression-audition\{[^}]+\}|\[analysis:(?:measure_?|m)?\d+\])/gi;
+
+function renderAssistantContent(content: string, msgId: string) {
+  const parts = content.split(WIDGET_SPLIT_REGEX);
+  return (
+    <div>
+      {parts.map((part, idx) => {
+        if (!part) return null;
+        const pillMatch = part.match(/^::chord-pill\{([^}]+)\}$/i);
+        if (pillMatch) {
+          const attrs = parseAttributes(pillMatch[1]);
+          return (
+            <span key={`${msgId}-pill-${idx}`} className="inline-block mx-1 align-middle">
+              <ChordPillWidget
+                name={attrs.name || "C"}
+                voicing={attrs.voicing}
+                caged={attrs.caged}
+              />
+            </span>
+          );
+        }
+        const progMatch = part.match(/^::progression-audition\{([^}]+)\}$/i);
+        if (progMatch) {
+          const attrs = parseAttributes(progMatch[1]);
+          return (
+            <ProgressionAuditionWidget
+              key={`${msgId}-prog-${idx}`}
+              original={attrs.original || ""}
+              reharm={attrs.reharm || ""}
+            />
+          );
+        }
+        const measureMatch = part.match(/^\[analysis:(?:measure_?|m)?(\d+)\]$/i);
+        if (measureMatch) {
+          const measureNum = parseInt(measureMatch[1], 10);
+          return (
+            <MeasureLink
+              key={`${msgId}-measure-${idx}`}
+              measure={measureNum}
+            />
+          );
+        }
+        return (
+          <span key={`${msgId}-text-${idx}`} className="whitespace-pre-wrap">
+            {part}
+          </span>
+        );
+      })}
+    </div>
+  );
 }
 
 export const ChatPanel: React.FC = () => {
@@ -134,6 +201,24 @@ export const ChatPanel: React.FC = () => {
             {discussing}
           </div>
         )}
+        {tutorMode && (
+          <div className="mt-2 inline-flex items-center gap-1.5 text-[11px] rounded-full px-2.5 py-1 bg-secondary-container/20 text-on-secondary-container border border-secondary-container/30">
+            <span className="material-symbols-outlined text-[13px]">psychology</span>
+            <span>
+              Cognitive Tier: Level{" "}
+              {(context as { scaffolding?: { level: number; level_name: string; strikes: number; relief_unlocked: boolean } } | null)?.scaffolding?.level ?? 1}
+              {" — "}
+              {(context as { scaffolding?: { level: number; level_name: string; strikes: number; relief_unlocked: boolean } } | null)?.scaffolding?.level_name ?? "Perception (Remember / Listen)"}
+            </span>
+            {(context as { scaffolding?: { level: number; level_name: string; strikes: number; relief_unlocked: boolean } } | null)?.scaffolding?.relief_unlocked ? (
+              <span className="ml-1 text-warning font-bold">· Relief Valve Active 🔓</span>
+            ) : (context as { scaffolding?: { level: number; level_name: string; strikes: number; relief_unlocked: boolean } } | null)?.scaffolding?.strikes ? (
+              <span className="ml-1 opacity-85 font-mono">
+                ({(context as { scaffolding?: { level: number; level_name: string; strikes: number; relief_unlocked: boolean } } | null)?.scaffolding?.strikes}/3 strikes)
+              </span>
+            ) : null}
+          </div>
+        )}
       </div>
 
       {/* Messages (a11y: live log region) */}
@@ -165,7 +250,11 @@ export const ChatPanel: React.FC = () => {
                   </div>
                 ) : (
                   <>
-                    <div className="whitespace-pre-wrap">{text}</div>
+                    {msg.role === "assistant" ? (
+                      renderAssistantContent(text, msg.id)
+                    ) : (
+                      <div className="whitespace-pre-wrap">{text}</div>
+                    )}
                     {sources.length > 0 && (
                       <div className="flex flex-wrap gap-1 mt-2">
                         {sources

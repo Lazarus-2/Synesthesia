@@ -57,7 +57,6 @@ def test_csp_present_when_configured(api_client):
 
 
 def test_cors_preflight_allows_put_delete_and_head(api_client):
-    import pytest
 
     for method in ["PUT", "DELETE", "HEAD"]:
         resp = api_client.options(

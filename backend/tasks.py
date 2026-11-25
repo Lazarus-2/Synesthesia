@@ -220,40 +220,58 @@ async def run_analysis_pipeline(
 
     await _progress(0, "Queued for analysis", "queued")
 
+    from backend.services.cancellation import CancellationContext, TaskCancelledError
+
     try:
-        await _progress(5, "Loading audio…" if audio_path else "Fetching audio…")
-        # Stream the graph step-by-step (stream_mode="values" yields the full
-        # cumulative state after each node) so the UI advances through real
-        # milestones instead of sitting at 5% until the whole pipeline returns.
-        # The last yielded value is the final state (== ainvoke's return).
-        result: dict = initial_state
-        emitted: set[str] = set()
+        async with CancellationContext(job_id) as cancel_ctx:
+            await cancel_ctx.check()
 
-        async def _milestone(flag: str, pct: int, msg: str) -> None:
-            if flag not in emitted:
-                emitted.add(flag)
-                await _progress(pct, msg)
+            await _progress(5, "Loading audio…" if audio_path else "Fetching audio…")
+            # Stream the graph step-by-step (stream_mode="values" yields the full
+            # cumulative state after each node) so the UI advances through real
+            # milestones instead of sitting at 5% until the whole pipeline returns.
+            # The last yielded value is the final state (== ainvoke's return).
+            result: dict = initial_state
+            emitted: set[str] = set()
 
-        async for state in graph.astream(
-            initial_state,
-            config={"configurable": {"thread_id": job_id}},
-            stream_mode="values",
-        ):
-            result = state
-            # Order matters: check the latest-completed stage first.
-            if state.get("instrument_guide") is not None or state.get("theory") is not None:
-                await _milestone("llm", 80, "Finalizing analysis…")
-            elif state.get("roman") is not None:
-                await _milestone("roman", 65, "Mapping Roman numerals…")
-                # The next stage is the LLM fan-out (theory + instrument), which
-                # on a local model can take a minute+. Announce it BEFORE the
-                # wait so the bar advances and the message explains the pause —
-                # otherwise progress sits at 65% looking stuck.
-                await _milestone("llm_start", 70, "Writing theory & instrument guide…")
-            elif state.get("chords") is not None:
-                await _milestone("features", 55, "Detected chords, key & tempo…")
-            elif state.get("audio_path"):
-                await _milestone("ingested", 30, "Audio ready — extracting features…")
+            async def _milestone(flag: str, pct: int, msg: str) -> None:
+                if flag not in emitted:
+                    emitted.add(flag)
+                    await _progress(pct, msg)
+
+            checkpoint_config = {"configurable": {"thread_id": job_id}}
+            stream_input: dict | None = initial_state
+            if hasattr(graph, "checkpointer") and graph.checkpointer is not None:
+                try:
+                    existing_cp = await graph.checkpointer.aget(config=checkpoint_config)
+                    if existing_cp is not None:
+                        logger.info("Found existing checkpoint for job %s; resuming execution", job_id)
+                        stream_input = None
+                except Exception as cp_err:
+                    logger.warning("Checkpoint lookup failed for job %s: %s; using initial_state", job_id, cp_err)
+                    stream_input = initial_state
+
+            async for state in graph.astream(
+                stream_input,
+                config=checkpoint_config,
+                stream_mode="values",
+            ):
+                await cancel_ctx.check()
+                result = state
+                # Order matters: check the latest-completed stage first.
+                if state.get("instrument_guide") is not None or state.get("theory") is not None:
+                    await _milestone("llm", 80, "Finalizing analysis…")
+                elif state.get("roman") is not None:
+                    await _milestone("roman", 65, "Mapping Roman numerals…")
+                    # The next stage is the LLM fan-out (theory + instrument), which
+                    # on a local model can take a minute+. Announce it BEFORE the
+                    # wait so the bar advances and the message explains the pause —
+                    # otherwise progress sits at 65% looking stuck.
+                    await _milestone("llm_start", 70, "Writing theory & instrument guide…")
+                elif state.get("chords") is not None:
+                    await _milestone("features", 55, "Detected chords, key & tempo…")
+                elif state.get("audio_path"):
+                    await _milestone("ingested", 30, "Audio ready — extracting features…")
 
         await _progress(80, "Building analysis results...")
 
@@ -357,6 +375,10 @@ async def run_analysis_pipeline(
         )
         await job_store.cache_response(job_id, done_response.model_dump_json())
 
+    except TaskCancelledError as e:
+        logger.info("run_analysis_pipeline: job_id=%s cancelled: %s", job_id, e)
+        await _progress(0, "Analysis cancelled by user", "cancelled")
+        raise
     except Exception as e:
         # Push a user-visible error frame to the SSE cache so the client
         # knows something went wrong on THIS attempt. The retry middleware

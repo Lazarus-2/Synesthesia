@@ -1,46 +1,47 @@
 "use client";
 
-import { useEffect, useRef } from "react";
+import React, { useEffect, useRef } from "react";
 import { usePracticeStore } from "../../store/usePracticeStore";
 import { usePlayerStore } from "../../store/usePlayerStore";
+import {
+  getSharedAudioContext,
+  ensureAudioContextResumed,
+  initDualModeTransport,
+} from "../../lib/audioGraph";
+import { isModeASupported, RingBufferState } from "../../lib/ringBuffer";
 
 /** Audio-engine bridge.
  *
  *  Routes the WaveSurfer-driven ``<audio>`` element through a SoundTouch
- *  AudioWorklet:
+ *  Dual-Mode AudioWorklet:
  *
- *      MediaElementAudioSourceNode → SoundTouch worklet → AudioDestinationNode
+ *      MediaElementAudioSourceNode → SoundTouch worklet → Master Bus → AudioDestinationNode
+ *
+ *  Features Dual-Mode AudioWorklet Transport:
+ *    - Mode A (when crossOriginIsolated && SharedArrayBuffer available):
+ *        Lock-free SPSC Ring Buffer over SharedArrayBuffer with unbounded 32-bit monotonic pointers.
+ *    - Mode B (when not crossOriginIsolated):
+ *        Transferable Float32Array over MessagePort for cross-origin or iframe embedding.
  *
  *  The worklet does BOTH jobs the practice tools need:
  *    - ``pitchSemitones``  → transpose (±, pitch only, tempo unchanged)
- *    - ``playbackRate``    → pitch-PRESERVED time-stretch (the pitch-lock slow-
- *                            down). When pitch-lock is off we leave it at 1 and
- *                            let ``wavesurfer.setPlaybackRate`` shift pitch the
- *                            old way.
- *
- *  The worklet is created via Tone's ``createAudioWorkletNode`` (not the global
- *  ``new AudioWorkletNode``, which throws on Tone's standardized-audio-context),
- *  so it's compatible with the same context the source lives on. Tone's context
- *  is resumed by the play button's ``Tone.start()``. If the worklet can't load
- *  we fall back to wiring the source straight to the destination so playback is
- *  never silent (``createMediaElementSource`` has already detached the element
- *  from the speakers, so the source MUST reach a destination).
+ *    - ``playbackRate``    → pitch-PRESERVED time-stretch (clamped to [0.25, 2.0]).
  *
  *  Renders nothing (mounted once at the top of HomeClient).
  */
 export const AudioEngine: React.FC = () => {
   const wavesurfer = usePlayerStore((s) => s.wavesurfer);
+  const isPlaying = usePlayerStore((s) => s.isPlaying);
   const transpose = usePracticeStore((s) => s.transpose);
   const pitchLock = usePracticeStore((s) => s.pitchLock);
   const playbackRate = usePracticeStore((s) => s.playbackRate);
 
-  // Latest transpose, read by the async graph-build effect to seed the worklet
-  // without making transpose a build dep (which would rebuild the worklet on
-  // every transpose change). Live changes are handled by the effect below.
   const transposeRef = useRef(transpose);
   useEffect(() => {
     transposeRef.current = transpose;
   }, [transpose]);
+
+  const transportRef = useRef<RingBufferState | null>(null);
 
   const graphRef = useRef<{
     src: MediaElementAudioSourceNode;
@@ -49,7 +50,26 @@ export const AudioEngine: React.FC = () => {
     cleanup: () => void;
   } | null>(null);
 
-  // Build the graph once per audio element.
+  // Resume AudioContext on playback start or user gesture to satisfy browser autoplay policy
+  useEffect(() => {
+    if (isPlaying) {
+      void ensureAudioContextResumed();
+    }
+  }, [isPlaying]);
+
+  useEffect(() => {
+    const handleGesture = () => {
+      void ensureAudioContextResumed();
+    };
+    window.addEventListener("click", handleGesture, { once: true, passive: true });
+    window.addEventListener("keydown", handleGesture, { once: true, passive: true });
+    return () => {
+      window.removeEventListener("click", handleGesture);
+      window.removeEventListener("keydown", handleGesture);
+    };
+  }, []);
+
+  // Build the unified audio graph once per media element
   useEffect(() => {
     if (!wavesurfer) return;
     const media: HTMLMediaElement | undefined = (
@@ -61,66 +81,116 @@ export const AudioEngine: React.FC = () => {
     let cancelled = false;
 
     (async () => {
-      const tone = await import("tone");
-      if (cancelled) return;
+      // Prefer Tone's context if loaded, otherwise fallback to shared AudioContext
+      let rawCtx: AudioContext | null = null;
+      let toneCtx: any = null;
 
-      const toneCtx = tone.getContext();
-      const rawCtx = toneCtx.rawContext as unknown as AudioContext;
+      try {
+        const tone = await import("tone");
+        toneCtx = tone.getContext();
+        rawCtx = toneCtx.rawContext as unknown as AudioContext;
+      } catch {
+        rawCtx = getSharedAudioContext();
+      }
+
+      if (!rawCtx || cancelled) return;
 
       let src: MediaElementAudioSourceNode;
       try {
         src = rawCtx.createMediaElementSource(media);
       } catch (err) {
-        // Already has a source (e.g. hot-reload) — element keeps its default
-        // route; we just can't apply FX this session.
         console.warn("AudioEngine: createMediaElementSource failed:", err);
         return;
       }
 
-      // Load + build the SoundTouch worklet via Tone so it joins the same graph.
+      // Initialize Dual-Mode Transport (Mode A vs Mode B)
+      const transport = initDualModeTransport();
+      transportRef.current = transport;
+
+      // Load SoundTouch / time-stretch worklet processor
       let soundTouchNode: AudioWorkletNode | null = null;
       try {
-        await toneCtx.addAudioWorkletModule("/soundtouch-processor.js");
-        if (cancelled) return;
-        soundTouchNode = toneCtx.createAudioWorkletNode("soundtouch-processor", {
-          numberOfInputs: 1,
-          numberOfOutputs: 1,
-          outputChannelCount: [2],
-        });
+        if (toneCtx?.addAudioWorkletModule) {
+          await toneCtx.addAudioWorkletModule("/soundtouch-processor.js");
+          if (cancelled) return;
+          soundTouchNode = toneCtx.createAudioWorkletNode("soundtouch-processor", {
+            numberOfInputs: 1,
+            numberOfOutputs: 1,
+            outputChannelCount: [2],
+          });
+        } else if (rawCtx.audioWorklet?.addModule) {
+          await rawCtx.audioWorklet.addModule("/soundtouch-processor.js");
+          if (cancelled) return;
+          soundTouchNode = new AudioWorkletNode(rawCtx, "soundtouch-processor", {
+            numberOfInputs: 1,
+            numberOfOutputs: 1,
+            outputChannelCount: [2],
+          });
+        }
       } catch (err) {
-        console.warn("AudioEngine: SoundTouch worklet unavailable, FX disabled:", err);
+        console.warn("AudioEngine: SoundTouch worklet unavailable, routing direct:", err);
         soundTouchNode = null;
       }
 
-      // Wire src → [soundtouch] → destination, falling back to direct output so
-      // audio is never lost if the worklet graph can't connect.
+      // Configure Dual-Mode transport on worklet port
+      if (soundTouchNode?.port) {
+        try {
+          if (transport.mode === "mode-a-sab" && transport.sharedBuffer) {
+            soundTouchNode.port.postMessage({
+              type: "INIT_TRANSPORT",
+              mode: "mode-a-sab",
+              sab: transport.sharedBuffer,
+              capacity: transport.capacity,
+              mask: transport.mask,
+            });
+          } else {
+            soundTouchNode.port.postMessage({
+              type: "INIT_TRANSPORT",
+              mode: "mode-b-port",
+              capacity: transport.capacity,
+            });
+          }
+        } catch {
+          /* ignore */
+        }
+      }
+
+      // Wire: src → [soundTouchNode] → destination
       const dest = rawCtx.destination;
       const stNode = soundTouchNode as unknown as AudioNode | null;
       let wired = false;
+
       if (stNode) {
         try {
           src.connect(stNode);
           stNode.connect(dest);
           wired = true;
         } catch (err) {
-          console.warn("AudioEngine: soundtouch wiring failed, routing direct:", err);
+          console.warn("AudioEngine: soundtouch connection failed, routing direct:", err);
           try { src.disconnect(); } catch { /* */ }
           try { stNode.disconnect(); } catch { /* */ }
           soundTouchNode = null;
         }
       }
+
       if (!wired) {
         try {
           src.connect(dest);
         } catch (err) {
-          console.error("AudioEngine: direct output failed; playback may be silent:", err);
+          console.error("AudioEngine: direct output connection failed:", err);
         }
       }
 
-      // Seed the transpose param at its current value (via ref — not a dep).
+      // Seed initial transpose and clamped playback rate
       if (soundTouchNode) {
         const ps = soundTouchNode.parameters.get("pitchSemitones");
         if (ps) ps.value = transposeRef.current;
+
+        const pr = soundTouchNode.parameters.get("playbackRate");
+        if (pr) {
+          const safeRate = Math.max(0.25, Math.min(2.0, playbackRate));
+          pr.value = pitchLock ? safeRate : 1.0;
+        }
       }
 
       graphRef.current = {
@@ -137,24 +207,26 @@ export const AudioEngine: React.FC = () => {
     return () => {
       cancelled = true;
     };
-  }, [wavesurfer]); // transpose/rate handled by their own live-update effects below
+  }, [wavesurfer]);
 
-  // Live transpose → pitchSemitones (pitch only; tempo unchanged).
+  // Live transpose update
   useEffect(() => {
     const node = graphRef.current?.soundTouchNode;
     const ps = node?.parameters.get("pitchSemitones");
     if (ps) ps.value = transpose;
   }, [transpose]);
 
-  // Pitch-lock slowdown → playbackRate (pitch PRESERVED). When pitch-lock is
-  // off, keep the worklet at 1.0 and let wavesurfer.setPlaybackRate shift pitch.
+  // Live pitch-lock slowdown update clamped between [0.25, 2.0]
   useEffect(() => {
     const node = graphRef.current?.soundTouchNode;
     const pr = node?.parameters.get("playbackRate");
-    if (pr) pr.value = pitchLock ? playbackRate : 1.0;
+    if (pr) {
+      const safeRate = Math.max(0.25, Math.min(2.0, playbackRate));
+      pr.value = pitchLock ? safeRate : 1.0;
+    }
   }, [pitchLock, playbackRate]);
 
-  // Tear down only when the wavesurfer (audio element) actually changes.
+  // Cleanup on audio element change
   useEffect(() => {
     return () => {
       const g = graphRef.current;
@@ -170,3 +242,5 @@ export const AudioEngine: React.FC = () => {
 
   return null;
 };
+
+export default AudioEngine;

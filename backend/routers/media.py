@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import shutil
+import subprocess
+from pathlib import Path
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -15,6 +18,47 @@ from backend.database import get_mongodb
 from backend.ratelimit import limiter
 
 router = APIRouter()
+
+
+def _transcode_audio_to_opus(src_path: Path, dst_path: Path) -> bool:
+    """Transcode a source audio file to Opus format (192k) with caching."""
+    dst_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_dst = dst_path.with_suffix(".tmp.opus")
+    try:
+        ffmpeg_bin = shutil.which("ffmpeg")
+        if ffmpeg_bin:
+            cmd = [
+                ffmpeg_bin,
+                "-y",
+                "-i",
+                str(src_path),
+                "-c:a",
+                "libopus",
+                "-b:a",
+                "192k",
+                str(tmp_dst),
+            ]
+            res = subprocess.run(cmd, capture_output=True)
+            if res.returncode == 0 and tmp_dst.exists() and tmp_dst.stat().st_size > 0:
+                tmp_dst.replace(dst_path)
+                return True
+
+        # Fallback to soundfile if ffmpeg is unavailable or failed
+        import soundfile as sf
+
+        data, samplerate = sf.read(str(src_path))
+        sf.write(str(tmp_dst), data, samplerate, format="OGG", subtype="OPUS")
+        if tmp_dst.exists() and tmp_dst.stat().st_size > 0:
+            tmp_dst.replace(dst_path)
+            return True
+        return False
+    except Exception:
+        if tmp_dst.exists():
+            try:
+                tmp_dst.unlink()
+            except OSError:
+                pass
+        return False
 
 
 @router.get("/midi/{job_id}/{stem}")
@@ -73,9 +117,7 @@ async def export_midi(
         if result is None or not out_midi.exists():
             raise HTTPException(
                 status_code=503,
-                detail="MIDI transcription failed. basic-pitch runs via a Python "
-                "3.11 interpreter (backend/.venv311, or set $MIDI_PYTHON) because "
-                "it pins tensorflow<2.15.1 (no 3.12 wheel). Check the worker logs.",
+                detail="MIDI transcription failed. Check the worker logs.",
             )
     return FileResponse(
         out_midi,
@@ -115,6 +157,57 @@ async def serve_stem(
         src,
         media_type="audio/wav",
         filename=f"{job_id}_{stem}.wav",
+        headers={"Accept-Ranges": "bytes"},
+    )
+
+
+@router.get("/stems/{job_id}/{stem}/opus")
+@limiter.limit(lambda: get_settings().media_rate_limit)
+async def serve_stem_opus(
+    request: Request,
+    job_id: str,
+    stem: str,
+    principal: Annotated[UserPrincipal | None, Depends(current_user)] = None,
+    db=Depends(get_mongodb),
+):
+    """Stream a separated stem transcoded to 192k Opus.
+
+    Checks if {stem}.opus exists in settings.stems_dir / job_id /. If not,
+    transcodes from {stem}.wav via ffmpeg or soundfile and caches it.
+    """
+    _reject_job_id_traversal(job_id)
+    await _enforce_owned_read(job_id, principal, db)
+    if stem not in ("vocals", "drums", "bass", "other"):
+        raise HTTPException(status_code=400, detail=f"Unknown stem {stem!r}")
+    settings = get_settings()
+    stem_dir = settings.stems_dir / job_id
+    src_wav = stem_dir / f"{stem}.wav"
+    dst_opus = stem_dir / f"{stem}.opus"
+
+    try:
+        stem_dir.resolve().relative_to(settings.stems_dir.resolve())
+    except ValueError:
+        raise HTTPException(status_code=404, detail="Stem path escapes stems dir")
+
+    if not dst_opus.exists():
+        if not src_wav.exists():
+            raise HTTPException(
+                status_code=404,
+                detail=f"Stem {stem!r} not available for job {job_id}",
+            )
+        try:
+            src_wav.resolve().relative_to(settings.stems_dir.resolve())
+        except ValueError:
+            raise HTTPException(status_code=404, detail="Stem path escapes stems dir")
+
+        success = await asyncio.to_thread(_transcode_audio_to_opus, src_wav, dst_opus)
+        if not success or not dst_opus.exists():
+            raise HTTPException(status_code=500, detail="Opus transcoding failed")
+
+    return FileResponse(
+        dst_opus,
+        media_type="audio/ogg; codecs=opus",
+        filename=f"{job_id}_{stem}.opus",
         headers={"Accept-Ranges": "bytes"},
     )
 
@@ -165,5 +258,43 @@ async def serve_audio(
         audio_file,
         media_type=media_type,
         filename=audio_file.name,
+        headers={"Accept-Ranges": "bytes"},
+    )
+
+
+@router.get("/audio/{job_id}/opus")
+@limiter.limit(lambda: get_settings().media_rate_limit)
+async def serve_audio_opus(
+    request: Request,
+    job_id: str,
+    principal: Annotated[UserPrincipal | None, Depends(current_user)] = None,
+    db=Depends(get_mongodb),
+):
+    """Stream the analysed full audio mix transcoded to 192k Opus."""
+    _reject_job_id_traversal(job_id)
+    await _enforce_owned_read(job_id, principal, db)
+    settings = get_settings()
+    candidates = sorted(settings.audio_upload_dir.glob(f"{job_id}*"))
+    if not candidates:
+        raise HTTPException(status_code=404, detail=f"No audio file for job {job_id}")
+    audio_file = candidates[0]
+    try:
+        audio_file.resolve().relative_to(settings.audio_upload_dir.resolve())
+    except ValueError:
+        raise HTTPException(status_code=404, detail="Audio file path escapes upload dir")
+
+    cache_dir = settings.audio_upload_dir / "opus_cache"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    dst_opus = cache_dir / f"{job_id}.opus"
+
+    if not dst_opus.exists():
+        success = await asyncio.to_thread(_transcode_audio_to_opus, audio_file, dst_opus)
+        if not success or not dst_opus.exists():
+            raise HTTPException(status_code=500, detail="Opus transcoding failed")
+
+    return FileResponse(
+        dst_opus,
+        media_type="audio/ogg; codecs=opus",
+        filename=f"{job_id}.opus",
         headers={"Accept-Ranges": "bytes"},
     )

@@ -82,9 +82,14 @@ def _build_demucs():
 
 
 def _build_basic_pitch_path():
-    from basic_pitch import ICASSP_2022_MODEL_PATH
+    try:
+        from basic_pitch import ICASSP_2022_MODEL_PATH
 
-    return ICASSP_2022_MODEL_PATH
+        return ICASSP_2022_MODEL_PATH
+    except (ImportError, ModuleNotFoundError):
+        from backend.ml.basic_pitch_onnx import get_basic_pitch_engine
+
+        return get_basic_pitch_engine().model_path
 
 
 register("demucs", _build_demucs)

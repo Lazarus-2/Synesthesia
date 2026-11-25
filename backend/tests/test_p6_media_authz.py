@@ -55,6 +55,7 @@ class TestEnforceOwnedReadHelper:
     async def test_anonymous_caller_on_owned_doc_raises_404(self, mock_mongo):
         """Anonymous caller on owned doc raises 404 (REM-01: no BOLA bypass)."""
         from fastapi import HTTPException
+
         from backend.main import _enforce_owned_read
 
         mock_mongo.song_analyses.find_one = AsyncMock(return_value={"user_id": "A"})
@@ -168,6 +169,7 @@ class TestAudioOwnership:
     @pytest.mark.parametrize("invalid_id", ["*", "a*b", "?", "[x]", "", "a/b", "a\\b", "..", "x" * 65])
     def test_reject_job_id_traversal_invalids(self, invalid_id):
         from fastapi import HTTPException
+
         from backend.api_common import _reject_job_id_traversal
 
         with pytest.raises(HTTPException) as exc:

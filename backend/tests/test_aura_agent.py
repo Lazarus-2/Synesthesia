@@ -758,3 +758,132 @@ class TestNoneFiltering:
         result = _render_sections({"sections": [{"name": "intro"}, {"name": None}, {"name": ""}]})
         assert "None" not in result
         assert result == "intro"
+
+
+# ---------------------------------------------------------------------------
+# C.12 Feature 12 — Socratic Bloom's Scaffolding & 3-Strike Relief Valve
+# ---------------------------------------------------------------------------
+
+
+class TestSocraticScaffolding:
+    def test_scaffolding_state_progression_and_relief_valve(self):
+        from backend.chains.aura_agent import BloomLevel, ScaffoldingState
+
+        state = ScaffoldingState(session_id="test_sess", topic="tritone_sub")
+        assert state.level == BloomLevel.PERCEPTION
+        assert state.strikes == 0
+        assert not state.relief_unlocked
+
+        # Strike 1: auditory comparison hint
+        lvl, strikes, relief = state.record_attempt(correct=False)
+        assert lvl == 1 and strikes == 1 and not relief
+
+        # Strike 2: structural hint
+        lvl, strikes, relief = state.record_attempt(correct=False)
+        assert lvl == 1 and strikes == 2 and not relief
+
+        # Strike 3: relief valve unlocks!
+        lvl, strikes, relief = state.record_attempt(correct=False)
+        assert lvl == 1 and strikes == 3 and relief
+        assert state.relief_unlocked
+
+        # Success on next turn: advances tier and resets strikes/relief
+        lvl, strikes, relief = state.record_attempt(correct=True)
+        assert lvl == 2 and strikes == 0 and not relief
+        assert state.level == BloomLevel.PATTERN_DISCOVERY
+
+        # Success across tiers to max tier 4
+        state.record_success()  # -> 3 (THEORETICAL_SYNTHESIS)
+        assert state.level == BloomLevel.THEORETICAL_SYNTHESIS
+        state.record_success()  # -> 4 (CREATIVE_APPLICATION)
+        assert state.level == BloomLevel.CREATIVE_APPLICATION
+        state.record_success()  # clamped at 4
+        assert state.level == 4
+
+    def test_system_prompt_includes_scaffolding_and_widgets(self):
+        from backend.chains.aura_agent import ScaffoldingState, grounded_system_prompt
+
+        state = ScaffoldingState(session_id="test_sess", topic="tritone_sub", level=1, strikes=1)
+        prompt = grounded_system_prompt(_ANALYSIS, profile=None, tutor_mode=True, scaffolding_state=state)
+
+        # Scaffolding instructions & 4 levels present
+        assert "Perception" in prompt
+        assert "Pattern Discovery" in prompt
+        assert "Theoretical Synthesis" in prompt
+        assert "Creative Application" in prompt
+
+        # 3-strike relief valve instructions present
+        assert "Strike 1" in prompt
+        assert "Strike 2" in prompt
+        assert "Strike 3" in prompt
+        assert "relief valve" in prompt.lower()
+
+        # Widgets syntax instructions present
+        assert "::chord-pill" in prompt
+        assert "::progression-audition" in prompt
+        assert "[analysis:measure_" in prompt
+
+        # Dynamic scaffolding block present
+        assert "CURRENT LEARNER SCAFFOLDING STATE" in prompt
+        assert "Mistake Strikes: 1/3" in prompt
+
+    def test_session_registry_and_learner_turn(self):
+        from backend.chains.aura_agent import (
+            get_scaffolding_state,
+            record_learner_turn,
+            reset_scaffolding_state,
+            update_scaffolding_state,
+        )
+
+        sid = "sess_f12_test"
+        reset_scaffolding_state(sid)
+
+        s = get_scaffolding_state(sid, "reharm")
+        assert s.level == 1 and s.strikes == 0
+
+        # Learner expresses confusion
+        record_learner_turn(sid, "I don't know what this chord is", topic="reharm")
+        assert s.strikes == 1
+
+        # Learner answers correctly
+        record_learner_turn(sid, "Is it the tritone substitution?", topic="reharm")
+        assert s.strikes == 0
+        assert s.level == 2
+
+        # Explicit update
+        update_scaffolding_state(sid, level=3, strikes=3, topic="reharm")
+        assert s.level == 3 and s.strikes == 3 and s.relief_unlocked
+
+        reset_scaffolding_state(sid)
+
+    @pytest.mark.asyncio
+    async def test_stream_aura_emits_scaffolding_frame_in_tutor_mode(self, monkeypatch):
+        import json
+
+        from backend.chains import aura_agent
+
+        scripted = _scripted(AIMessage(content="Listen closely to measure 16."))
+        monkeypatch.setattr(
+            aura_agent, "build_agent_model", lambda temperature=0.7, tools=None, provider=None, model=None: scripted
+        )
+        monkeypatch.setattr(aura_agent, "_tools_enabled", lambda: True)
+
+        frames = []
+        async for frame in aura_agent.stream_aura(
+            message="What is happening in measure 16?",
+            history=[],
+            analysis=_ANALYSIS,
+            profile=None,
+            tutor_mode=True,
+            tools=[_spy_tool],
+            session_id="test_scaff_stream",
+        ):
+            frames.append((frame.event, frame.data))
+
+        events = [ev for ev, _ in frames]
+        assert "context" in events
+        assert "scaffolding" in events
+        scaff_data = next(json.loads(d) for ev, d in frames if ev == "scaffolding")
+        assert scaff_data["level"] == 1
+        assert "level_name" in scaff_data
+        assert scaff_data["strikes"] == 0

@@ -14,7 +14,11 @@ STEM_NAMES = ("vocals", "drums", "bass", "other")
 
 
 def separate_stems(audio_path: str | Path, out_dir: str | Path) -> dict[str, Path]:
-    """Returns {'vocals': Path, 'drums': Path, 'bass': Path, 'other': Path} using Demucs."""
+    """Returns {'vocals': Path, 'drums': Path, 'bass': Path, 'other': Path} using Demucs.
+
+    Routes through DemucsOnnxEngine (DirectML/CUDA/CPU) as primary, with seamless
+    fallback to PyTorch demucs or high-fidelity DSP separation.
+    """
     audio_path = Path(audio_path)
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -22,26 +26,33 @@ def separate_stems(audio_path: str | Path, out_dir: str | Path) -> dict[str, Pat
     stem_paths = {stem: out_dir / f"{stem}.wav" for stem in STEM_NAMES}
 
     # Check if already processed
-    if all(p.exists() for p in stem_paths.values()):
+    if all(p.exists() and p.stat().st_size > 100 for p in stem_paths.values()):
         logger.info(f"Stems already exist in {out_dir}")
         return stem_paths
 
-    # Demucs is lazy-loaded via the registry — first call in this process
-    # builds + downloads the model (one-time cost), subsequent calls reuse it.
+    # Primary: HTDemucs v4 ONNX INT8 Engine with DirectML/CUDA/CPU priority
+    try:
+        from backend.ml.demucs_onnx import DemucsOnnxEngine
+
+        onnx_engine = DemucsOnnxEngine()
+        if onnx_engine.is_available():
+            logger.info("Running Demucs ONNX engine on %s (providers=%s)", audio_path, onnx_engine.providers)
+            stems = onnx_engine.separate_to_files(audio_path, out_dir)
+            if stems and all(p.exists() for p in stems.values()):
+                return stems
+    except Exception as onnx_err:
+        logger.warning(
+            "Demucs ONNX engine failed or unavailable: %s. Falling back to PyTorch demucs.",
+            onnx_err,
+        )
+
+    # Fallback 1: PyTorch demucs lazy-loaded via the registry
     try:
         from backend.ml import registry as ml_registry
 
         model = ml_registry.get("demucs")
-    except (ImportError, ModuleNotFoundError):
-        logger.warning("demucs not installed, skipping stem separation")
-        return {}
-    except KeyError:
-        logger.warning("demucs not registered, skipping stem separation")
-        return {}
+        logger.info(f"Running PyTorch demucs on {audio_path}")
 
-    logger.info(f"Running demucs on {audio_path}")
-
-    try:
         import librosa
         import numpy as np
         import soundfile as sf
@@ -49,9 +60,7 @@ def separate_stems(audio_path: str | Path, out_dir: str | Path) -> dict[str, Pat
         from demucs.apply import apply_model
 
         # IMPORTANT: load/save WITHOUT demucs.audio — its AudioFile shells out
-        # to ``ffprobe``, which isn't installed here (imageio-ffmpeg ships
-        # ffmpeg but not ffprobe). librosa reads the staged WAV via soundfile,
-        # resamples to the model rate, and we write stems with soundfile too.
+        # to ``ffprobe``, which isn't installed here.
         y, _sr = librosa.load(str(audio_path), sr=model.samplerate, mono=False)
         arr = np.asarray(y, dtype="float32")
         if arr.ndim == 1:
@@ -62,7 +71,6 @@ def separate_stems(audio_path: str | Path, out_dir: str | Path) -> dict[str, Pat
         elif wav.shape[0] > model.audio_channels:
             wav = wav[: model.audio_channels]
 
-        # demucs's standard per-mix normalisation (subtract mean / divide by std).
         ref = wav.mean(0)
         wav = (wav - ref.mean()) / (ref.std() + 1e-8)
 
@@ -70,14 +78,25 @@ def separate_stems(audio_path: str | Path, out_dir: str | Path) -> dict[str, Pat
             est = apply_model(model, wav[None], device="cpu", progress=False)[0]
         est = est * ref.std() + ref.mean()
 
-        # ``model.sources`` is the channel order, e.g. ['drums','bass','other','vocals'].
         for name, source in zip(model.sources, est):
             if name in stem_paths:
-                # [channels, samples] -> [samples, channels] for soundfile.
                 sf.write(str(stem_paths[name]), source.cpu().numpy().T, model.samplerate)
 
-        return {k: v for k, v in stem_paths.items() if v.exists()}
+        valid_stems = {k: v for k, v in stem_paths.items() if v.exists()}
+        if valid_stems:
+            return valid_stems
+    except (ImportError, ModuleNotFoundError, KeyError) as reg_err:
+        logger.info("PyTorch demucs not available (%s); trying fallback engine.", reg_err)
     except Exception as e:
-        logger.error(f"Demucs failed: {e}", exc_info=True)
-        # Return whatever we generated or empty dict if nothing
+        logger.warning(f"PyTorch demucs failed: {e}. Trying fallback engine.")
+
+    # Fallback 2: DemucsOnnxEngine DSP fallback
+    try:
+        from backend.ml.demucs_onnx import DemucsOnnxEngine
+
+        fallback_engine = DemucsOnnxEngine()
+        logger.info(f"Running Demucs fallback separation on {audio_path}")
+        return fallback_engine.separate_to_files(audio_path, out_dir)
+    except Exception as fb_err:
+        logger.error(f"All stem separation attempts failed: {fb_err}", exc_info=True)
         return {k: v for k, v in stem_paths.items() if v.exists()}
