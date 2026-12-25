@@ -1,33 +1,23 @@
 """Clean-Room Commercial BTC (Bi-directional Transformer for Chord Recognition) ONNX Engine.
 
-Provides high-accuracy chord recognition supporting a 170-class chord vocabulary:
+Provides high-accuracy chord recognition supporting the canonical 170-class BTC vocabulary:
 - 12 chromatic roots: C, C#, D, D#, E, F, F#, G, G#, A, A#, B
 - 14 chord qualities/types per root (168 chords):
-    * Major triad (root:maj)
-    * Minor triad (root:min)
-    * Diminished triad (root:dim)
-    * Augmented triad (root:aug)
-    * Dominant 7th (root:7)
-    * Major 7th (root:maj7)
-    * Minor 7th (root:min7)
-    * Dominant 7th flat 5 (root:7(b5))
-    * Fully-diminished 7th (root:dim7)
-    * Half-diminished 7th (root:hdim7 / m7b5)
-    * Suspended 2nd (root:sus2)
-    * Suspended 4th (root:sus4)
-    * Major first inversion (root:maj/3, e.g. C/E)
-    * Minor second inversion (root:min/5, e.g. Cm/G)
+    * maj, min, dim, aug, min6, maj6, min7, minmaj7, maj7, 7, dim7, hdim7, sus2, sus4
 - 'N' (No chord / silence) at index 0
 - 'X' (Out of vocabulary / unknown) at index 169
+- Deterministic sub-bass (C1-C3, lower 48 bins of 144-bin log-CQT) slash-chord inversion
+  estimator for bass inversions such as C/E, G/B, and D/F#.
 
 Input representation:
 - 144-bin log-CQT frequency representation:
   * 24 bins per octave (quarter-tone / half-semitone resolution)
   * 6 octaves from C1 (32.703 Hz) to C7 (~2093 Hz)
-  * Standard hop length: 512 samples at 22050 Hz (~43.1 fps)
+  * Standard BTC hop length: 2048 samples at 22050 Hz (~10.77 fps)
+  * Chunked into TIMESTEP=108 (~10s) frames with z-score normalization (feat - mean) / std
 
 Includes rule-based CQT template inference fallback when neural weights are absent,
-and DirectML GPU execution provider priority on Windows.
+and DirectML/CUDA/CPU execution provider priority.
 """
 
 from __future__ import annotations
@@ -43,39 +33,44 @@ import onnxruntime as ort
 import scipy.signal
 import soundfile as sf
 
+from backend.config import MAX_AUDIO_DURATION_S
+
 if TYPE_CHECKING:
     from backend.schemas import ChordEvent
 
 logger = logging.getLogger(__name__)
 
-# Constants
+# Standard BTC framing constants (aligned to Park et al., ISMIR 2019)
 SAMPLE_RATE = 22050
 N_BINS = 144
 BINS_PER_OCTAVE = 24
 FMIN = 32.703  # C1 in Hz
-HOP_LENGTH = 512
+HOP_LENGTH = 2048
+TIMESTEP = 108  # 108 frames (~10.03 s at sr=22050, hop=2048)
+SUB_BASS_BINS = 48  # Lower 48 bins cover C1-B2 (sub-bass register C1-C3)
+MIN_MODEL_BYTES = 100_000
 DEFAULT_MODEL_FILENAME = "btc_chord.onnx"
 ENV_MODEL_PATH = "BTC_ONNX_PATH"
 NO_CHORD_LABEL = "N.C."
 
 ROOTS = ("C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B")
 
-# Quality definitions: (quality_key, name_suffix, intervals, bass_interval)
-QUALITIES_DEF = (
-    ("maj", "", (0, 4, 7), 0),
-    ("min", "m", (0, 3, 7), 0),
-    ("dim", "dim", (0, 3, 6), 0),
-    ("aug", "aug", (0, 4, 8), 0),
-    ("7", "7", (0, 4, 7, 10), 0),
-    ("maj7", "maj7", (0, 4, 7, 11), 0),
-    ("min7", "m7", (0, 3, 7, 10), 0),
-    ("7(b5)", "7(b5)", (0, 4, 6, 10), 0),
-    ("dim7", "dim7", (0, 3, 6, 9), 0),
-    ("hdim7", "hdim7", (0, 3, 6, 10), 0),
-    ("sus2", "sus2", (0, 2, 7), 0),
-    ("sus4", "sus4", (0, 5, 7), 0),
-    ("maj/3", "/3", (0, 4, 7), 4),  # 1st inversion (3rd in bass)
-    ("min/5", "m/5", (0, 3, 7), 7),  # 2nd inversion (5th in bass)
+# Canonical 14 BTC chord qualities: (quality_key, display_suffix, intervals)
+QUALITIES_DEF: tuple[tuple[str, str, tuple[int, ...]], ...] = (
+    ("maj", "", (0, 4, 7)),
+    ("min", "m", (0, 3, 7)),
+    ("dim", "dim", (0, 3, 6)),
+    ("aug", "aug", (0, 4, 8)),
+    ("min6", "m6", (0, 3, 7, 9)),
+    ("maj6", "6", (0, 4, 7, 9)),
+    ("min7", "m7", (0, 3, 7, 10)),
+    ("minmaj7", "mMaj7", (0, 3, 7, 11)),
+    ("maj7", "maj7", (0, 4, 7, 11)),
+    ("7", "7", (0, 4, 7, 10)),
+    ("dim7", "dim7", (0, 3, 6, 9)),
+    ("hdim7", "m7b5", (0, 3, 6, 10)),
+    ("sus2", "sus2", (0, 2, 7)),
+    ("sus4", "sus4", (0, 5, 7)),
 )
 
 
@@ -92,30 +87,30 @@ def _build_170_vocabulary() -> tuple[list[str], dict[str, int], list[tuple[int, 
     chord_specs: list[tuple[int, tuple[int, ...], int]] = [(0, (), 0)]  # index 0 is N
 
     for r_idx, root in enumerate(ROOTS):
-        for q_key, suffix, intervals, bass_int in QUALITIES_DEF:
-            bass_pc = (r_idx + bass_int) % 12
-            if bass_int != 0:
-                bass_note = ROOTS[bass_pc]
-                if q_key == "maj/3":
-                    label = f"{root}/{bass_note}"
-                else:
-                    label = f"{root}m/{bass_note}"
-            else:
-                label = f"{root}{suffix}"
+        for q_key, suffix, intervals in QUALITIES_DEF:
+            label = f"{root}{suffix}"
 
             idx = len(vocab)
             vocab.append(label)
-            chord_specs.append((r_idx, intervals, bass_pc))
+            chord_specs.append((r_idx, intervals, r_idx))
 
-            # Store aliases
+            # Store canonical & parser aliases
             name_to_idx[label] = idx
             name_to_idx[f"{root}:{q_key}"] = idx
             if q_key == "min":
                 name_to_idx[f"{root}min"] = idx
             elif q_key == "maj":
                 name_to_idx[f"{root}maj"] = idx
+            elif q_key == "min6":
+                name_to_idx[f"{root}min6"] = idx
+            elif q_key == "maj6":
+                name_to_idx[f"{root}maj6"] = idx
+            elif q_key == "minmaj7":
+                name_to_idx[f"{root}minmaj7"] = idx
+                name_to_idx[f"{root}m(maj7)"] = idx
             elif q_key == "hdim7":
-                name_to_idx[f"{root}m7b5"] = idx
+                name_to_idx[f"{root}hdim7"] = idx
+                name_to_idx[f"{root}min7b5"] = idx
 
     # Class 169 is Out of Vocabulary / Unknown
     vocab.append("X")
@@ -224,8 +219,85 @@ def compute_log_cqt(
             filterbank[k] = (w / sum_w).astype(np.float32)
 
     cqt_mag = filterbank @ stft_mag  # shape: (n_bins, n_frames)
-    log_cqt = np.log1p(1000.0 * cqt_mag).astype(np.float32)
-    return log_cqt
+    return np.asarray(np.log1p(1000.0 * cqt_mag), dtype=np.float32)
+
+
+def normalize_cqt_features(log_cqt: np.ndarray) -> np.ndarray:
+    """Apply BTC global z-score normalization ``(feat - mean) / std`` on (144, T) log-CQT.
+
+    Returns:
+        Float32 array of shape ``(n_frames, 144)``.
+    """
+    if log_cqt.size == 0:
+        return np.zeros((0, N_BINS), dtype=np.float32)
+    feat = np.asarray(log_cqt, dtype=np.float32).T
+    mean = float(np.mean(feat))
+    std = float(np.std(feat))
+    if std < 1e-6:
+        return np.zeros_like(feat, dtype=np.float32)
+    return ((feat - mean) / (std + 1e-8)).astype(np.float32)
+
+
+def estimate_sub_bass_pitch_class(
+    log_cqt_segment: np.ndarray,
+    root_pc: int | None = None,
+) -> int | None:
+    """Deterministic sub-bass (C1-C3, lower 48 bins) pitch-class estimator.
+
+    Folds the lower 48 bins (octaves 1 and 2, 24 bins/octave) of the 144-bin
+    log-CQT into a 12-semitone bass energy profile. Returns a bass pitch class
+    ``0..11`` when an inversion/slash bass note is clearly dominant in the
+    sub-bass register (and distinct from ``root_pc``), otherwise ``None``.
+    """
+    if log_cqt_segment.size == 0 or log_cqt_segment.shape[0] < SUB_BASS_BINS:
+        return None
+
+    sub_profile = np.mean(log_cqt_segment[:SUB_BASS_BINS, :], axis=1)
+    bass_pc_energy = np.zeros(12, dtype=np.float32)
+    for pc in range(12):
+        for oct_i in range(2):  # C1-B1 (bins 0..23) and C2-B2 (bins 24..47)
+            center = oct_i * 24 + pc * 2
+            left = sub_profile[center - 1] if center - 1 >= 0 else 0.0
+            right = sub_profile[center + 1] if center + 1 < SUB_BASS_BINS else 0.0
+            bass_pc_energy[pc] += 0.2 * left + 0.6 * sub_profile[center] + 0.2 * right
+
+    best_pc = int(np.argmax(bass_pc_energy))
+    best_energy = float(bass_pc_energy[best_pc])
+    overall_peak = float(np.max(log_cqt_segment))
+
+    # Require genuine sub-bass presence relative to overall spectrum & floor
+    if best_energy < 1.0 or (overall_peak > 0 and best_energy < 0.25 * overall_peak):
+        return None
+
+    median_energy = float(np.median(bass_pc_energy))
+    if best_energy < 1.6 * max(median_energy, 1e-6):
+        return None
+
+    if root_pc is not None:
+        if best_pc == root_pc:
+            return None
+        root_energy = float(bass_pc_energy[root_pc])
+        if best_energy < 1.25 * max(root_energy, 1e-6):
+            return None
+
+    return best_pc
+
+
+def _root_pc_from_chord(chord_label: str) -> int | None:
+    """Resolve chord label root pitch class (0..11) or None."""
+    if not chord_label or chord_label in (NO_CHORD_LABEL, "N", "X"):
+        return None
+    flat_map = {"DB": "C#", "EB": "D#", "GB": "F#", "AB": "G#", "BB": "A#"}
+    head = chord_label.split("/", 1)[0]
+    token = head[:2] if len(head) >= 2 and head[1] in ("#", "b") else head[:1]
+    if not token:
+        return None
+    norm = token[0].upper() + token[1:]
+    norm = flat_map.get(norm.upper(), norm)
+    try:
+        return ROOTS.index(norm)
+    except ValueError:
+        return None
 
 
 def build_cqt_templates_170() -> tuple[list[str], np.ndarray]:
@@ -334,11 +406,21 @@ class BtcOnnxEngine:
         return default_model
 
     def _initialize_session(self) -> None:
-        """Attempt loading ONNX inference session."""
-        if not self.model_path.exists() or self.model_path.stat().st_size < 1000:
+        """Attempt loading ONNX inference session if weights pass the integrity floor."""
+        if not self.model_path.exists() or not self.model_path.is_file():
             logger.info(
                 "BTC ONNX model not found at %s. Engine will use rule-based CQT template inference.",
                 self.model_path,
+            )
+            self.session = None
+            self.is_onnx_ready = False
+            return
+
+        if self.model_path.stat().st_size < MIN_MODEL_BYTES:
+            logger.warning(
+                "BTC ONNX model at %s rejected (< %d bytes integrity floor); using fallback.",
+                self.model_path,
+                MIN_MODEL_BYTES,
             )
             self.session = None
             self.is_onnx_ready = False
@@ -399,9 +481,12 @@ class BtcOnnxEngine:
 
         if self.is_available() and self.session is not None:
             if arr.ndim == 2:
-                arr = np.expand_dims(arr, axis=0)
+                feat = arr if arr.shape[1] == N_BINS else arr.T
+                arr = np.expand_dims(feat, axis=0)
+            elif arr.ndim == 3 and arr.shape[1] == N_BINS and arr.shape[2] != N_BINS:
+                arr = np.transpose(arr, (0, 2, 1))
             outs = self.session.run(None, {self.input_name: arr.astype(np.float32)})
-            return outs[0]
+            return np.asarray(outs[0], dtype=np.float32)
 
         # Rule-based template fallback
         if arr.ndim == 3:
@@ -417,7 +502,7 @@ class BtcOnnxEngine:
             feat = arr if arr.shape[-1] == N_BINS else arr.T
             norms = np.linalg.norm(feat, axis=-1, keepdims=True) + 1e-9
             unit = feat / norms
-            return unit @ self.templates.T
+            return np.asarray(unit @ self.templates.T, dtype=np.float32)
 
     def predict_chords(
         self,
@@ -462,11 +547,46 @@ class BtcOnnxEngine:
             duration = n_frames * time_per_frame
             segments = self._decode_beat_sync(frame_predictions, beats, time_per_frame, duration)
         else:
-            smoothed = self._smooth_predictions(frame_predictions, window_size=9)
+            smoothed = self._smooth_predictions(frame_predictions, window_size=3)
             boundaries = [i * time_per_frame for i in range(n_frames + 1)]
             segments = self._predictions_to_segments(smoothed, boundaries)
 
-        return segments
+        return self._apply_sub_bass_inversions(segments, log_cqt, time_per_frame)
+
+    def _apply_sub_bass_inversions(
+        self,
+        segments: list[ChordSegment],
+        log_cqt: np.ndarray,
+        time_per_frame: float,
+    ) -> list[ChordSegment]:
+        """Annotate slash-chord bass inversions using the C1-C3 sub-bass CQT register."""
+        n_frames = log_cqt.shape[1]
+        if n_frames == 0:
+            return segments
+
+        annotated: list[ChordSegment] = []
+        for seg in segments:
+            if seg.chord in (NO_CHORD_LABEL, "N", "X") or "/" in seg.chord:
+                annotated.append(seg)
+                continue
+            f_start = max(0, min(n_frames - 1, int(round(seg.start / time_per_frame))))
+            f_end = max(f_start + 1, min(n_frames, int(round(seg.end / time_per_frame))))
+            root_pc = _root_pc_from_chord(seg.chord)
+            bass_pc = estimate_sub_bass_pitch_class(
+                log_cqt[:, f_start:f_end], root_pc=root_pc
+            )
+            if bass_pc is not None and root_pc is not None and bass_pc != root_pc:
+                annotated.append(
+                    ChordSegment(
+                        start=seg.start,
+                        end=seg.end,
+                        chord=f"{seg.chord}/{ROOTS[bass_pc]}",
+                        confidence=seg.confidence,
+                    )
+                )
+            else:
+                annotated.append(seg)
+        return annotated
 
     def _load_mono_audio(
         self, audio: str | Path | np.ndarray, target_sr: int = SAMPLE_RATE
@@ -480,7 +600,9 @@ class BtcOnnxEngine:
                 try:
                     import librosa
 
-                    data, in_sr = librosa.load(str(p), sr=target_sr, mono=True)
+                    data, in_sr = librosa.load(
+                        str(p), sr=target_sr, mono=True, duration=MAX_AUDIO_DURATION_S
+                    )
                     return np.asarray(data, dtype=np.float32)
                 except Exception as lib_err:
                     logger.error("Failed to load audio from %s: %s / %s", p, e, lib_err)
@@ -502,28 +624,32 @@ class BtcOnnxEngine:
             target_len = int(round(len(data) * float(target_sr) / float(in_sr)))
             data = scipy.signal.resample(data, target_len).astype(np.float32)
 
-        return data.astype(np.float32)
+        return np.asarray(data, dtype=np.float32)
 
     def _predict_onnx(
         self, log_cqt: np.ndarray, rms: np.ndarray
     ) -> list[tuple[str, float]]:
-        """Run ONNX model inference on 144-bin log-CQT."""
+        """Run chunked BTC ONNX inference on z-score normalized 144-bin log-CQT."""
         assert self.session is not None
-        # log_cqt is (144, n_frames). BTC models typically expect (batch, time, 144)
-        n_bins, n_frames = log_cqt.shape
+        _n_bins, n_frames = log_cqt.shape
+        if n_frames == 0:
+            return []
 
-        inputs = self.session.get_inputs()
-        in_shape = inputs[0].shape
-
-        if len(in_shape) == 3 and in_shape[1] == 144:
-            inp = np.expand_dims(log_cqt, axis=0).astype(np.float32)  # (1, 144, time)
+        norm_feat = normalize_cqt_features(log_cqt)  # (n_frames, 144)
+        pad_len = (TIMESTEP - (n_frames % TIMESTEP)) % TIMESTEP
+        if pad_len > 0:
+            padded = np.pad(norm_feat, ((0, pad_len), (0, 0)), mode="constant")
         else:
-            inp = np.expand_dims(log_cqt.T, axis=0).astype(np.float32)  # (1, time, 144)
+            padded = norm_feat
 
-        ort_outs = self.session.run(None, {self.input_name: inp})
-        logits = ort_outs[0]
-        if logits.ndim == 3:
-            logits = logits[0]  # (time, 170)
+        n_chunks = padded.shape[0] // TIMESTEP
+        chunks = padded.reshape(n_chunks, TIMESTEP, N_BINS).astype(np.float32)
+
+        ort_outs = self.session.run(None, {self.input_name: chunks})
+        logits_chunks = np.asarray(ort_outs[0], dtype=np.float32)
+        if logits_chunks.ndim == 2:
+            logits_chunks = np.expand_dims(logits_chunks, axis=0)
+        logits = logits_chunks.reshape(n_chunks * TIMESTEP, -1)[:n_frames, :]
 
         # Softmax probabilities
         exp_logits = np.exp(logits - np.max(logits, axis=-1, keepdims=True))
@@ -537,10 +663,11 @@ class BtcOnnxEngine:
 
         predictions: list[tuple[str, float]] = []
         for t in range(n_frames):
-            if nc_mask[t] or best_idx[t] == 0 or best_idx[t] == 169:
+            idx = int(best_idx[t])
+            if nc_mask[t] or idx == 0 or idx == 169:
                 predictions.append((NO_CHORD_LABEL, 0.0))
             else:
-                label = self.vocab[best_idx[t]]
+                label = self.vocab[idx]
                 predictions.append((label, float(confidences[t])))
 
         return predictions
@@ -621,7 +748,7 @@ class BtcOnnxEngine:
             for label, _ in window:
                 counts[label] = counts.get(label, 0) + 1
 
-            most_common = max(counts, key=counts.get)
+            most_common = max(counts, key=lambda k: counts[k])
             matching_confs = [c for lbl, c in window if lbl == most_common]
             avg_conf = sum(matching_confs) / max(len(matching_confs), 1)
             smoothed.append((most_common, avg_conf))
@@ -649,7 +776,7 @@ class BtcOnnxEngine:
             for label, _ in window:
                 counts[label] = counts.get(label, 0) + 1
 
-            most_common = max(counts, key=counts.get)
+            most_common = max(counts, key=lambda k: counts[k])
             matching_confs = [c for lbl, c in window if lbl == most_common]
             avg_conf = sum(matching_confs) / max(len(matching_confs), 1)
 

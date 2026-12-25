@@ -2,6 +2,7 @@
 
 import React, { useEffect, useState } from "react";
 import Link from "next/link";
+import { AudioWaveform, ListMusic } from "lucide-react";
 import { useAuthStore } from "../../store/useAuthStore";
 import { useFavoritesStore } from "../../store/useFavoritesStore";
 import { useCollectionsStore } from "../../store/useCollectionsStore";
@@ -12,9 +13,7 @@ function TopNav() {
   return (
     <nav className="w-full px-6 md:px-16 h-20 flex justify-between items-center border-b border-white/5 bg-surface/30 backdrop-blur-xl shrink-0">
       <Link href="/" className="flex items-center gap-2">
-        <span className="material-symbols-outlined text-primary-container text-2xl" style={{ fontVariationSettings: "'FILL' 1" }}>
-          graphic_eq
-        </span>
+        <AudioWaveform className="w-6 h-6 text-primary-container" aria-hidden="true" />
         <span className="font-headline text-3xl font-semibold text-primary-container tracking-tight">
           Synesthesia
         </span>
@@ -51,9 +50,7 @@ export default function CollectionsClient() {
         <TopNav />
         <main className="flex-grow flex items-center justify-center px-4">
           <div className="glass-panel rounded-xl p-10 max-w-md text-center">
-            <span className="material-symbols-outlined text-5xl text-on-surface-variant mb-4 inline-block">
-              queue_music
-            </span>
+            <ListMusic className="w-12 h-12 text-on-surface-variant mb-4 mx-auto" aria-hidden="true" />
             <h1 className="font-headline text-2xl text-on-surface mb-2">Sign in to use collections</h1>
             <p className="text-sm text-on-surface-variant mb-6">
               Collections and setlists are saved to your account.
@@ -150,9 +147,7 @@ export default function CollectionsClient() {
 
         {loaded && items.length === 0 && (
           <div className="glass-panel rounded-xl p-12 text-center">
-            <span className="material-symbols-outlined text-5xl text-on-surface-variant mb-4 inline-block">
-              queue_music
-            </span>
+            <ListMusic className="w-12 h-12 text-on-surface-variant mb-4 mx-auto" aria-hidden="true" />
             <h2 className="font-headline text-xl text-on-surface mb-2">No collections yet</h2>
             <p className="text-sm text-on-surface-variant">No collections yet — create one above.</p>
           </div>

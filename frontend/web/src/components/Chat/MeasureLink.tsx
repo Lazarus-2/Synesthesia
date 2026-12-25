@@ -1,7 +1,8 @@
 "use client";
 
 import React from "react";
-import { usePlayerStore } from "../../store/usePlayerStore";
+import { PlayCircle } from "lucide-react";
+import { usePlayerStore, getWaveSurfer } from "../../store/usePlayerStore";
 import { useAnalysisStore } from "../../store/useAnalysisStore";
 
 interface MeasureLinkProps {
@@ -14,7 +15,7 @@ export const MeasureLink: React.FC<MeasureLinkProps> = ({ measure }) => {
     e.preventDefault();
 
     const analysis = useAnalysisStore.getState().analysis;
-    const ws = usePlayerStore.getState().wavesurfer;
+    const ws = getWaveSurfer();
     const dur = usePlayerStore.getState().duration;
 
     let targetTime = 0;
@@ -59,11 +60,9 @@ export const MeasureLink: React.FC<MeasureLinkProps> = ({ measure }) => {
       onClick={handleClick}
       aria-label={`Seek to measure ${measure}`}
       title={`Seek timeline to measure ${measure}`}
-      className="inline-flex items-center gap-1 mx-1 px-2 py-0.5 rounded-md bg-secondary-container/20 text-on-secondary-container hover:bg-secondary-container/30 border border-secondary-container/30 text-xs font-mono font-medium transition-colors cursor-pointer"
+      className="inline-flex items-center gap-1 mx-1 px-2 py-0.5 rounded-md bg-secondary-container/20 text-on-secondary-container hover:bg-secondary-container/30 border border-secondary-container/30 text-xs font-mono font-medium transition-colors cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-primary"
     >
-      <span className="material-symbols-outlined text-[13px] text-secondary-container">
-        play_circle
-      </span>
+      <PlayCircle className="w-3.5 h-3.5 text-secondary" aria-hidden="true" />
       <span>m. {measure}</span>
     </button>
   );

@@ -400,9 +400,9 @@ class TestAnalyzeUrlValidation:
         assert "Provide either" in r.json()["message"]
 
     def test_spotify_track_uri_accepted_at_preflight(self, api_client, mock_mongo, monkeypatch):
-        import backend.main as main_mod
+        import backend.tasks as tasks_mod
 
-        monkeypatch.setattr(main_mod.run_analysis_pipeline, "kiq", AsyncMock())
+        monkeypatch.setattr(tasks_mod.run_analysis_pipeline, "kiq", AsyncMock())
         r = api_client.post(
             "/api/v1/analyze",
             data={

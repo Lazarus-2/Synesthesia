@@ -5,6 +5,7 @@ Vault ref: 06-Projects/05-Project-SoundBreak.md (Phase 2)
 
 from __future__ import annotations
 
+import gc
 import logging
 from pathlib import Path
 
@@ -30,7 +31,7 @@ def separate_stems(audio_path: str | Path, out_dir: str | Path) -> dict[str, Pat
         logger.info(f"Stems already exist in {out_dir}")
         return stem_paths
 
-    # Primary: HTDemucs v4 ONNX INT8 Engine with DirectML/CUDA/CPU priority
+    # Primary: HTDemucs v4 ONNX Engine with DirectML/CUDA/CPU priority
     try:
         from backend.ml.demucs_onnx import DemucsOnnxEngine
 
@@ -74,13 +75,24 @@ def separate_stems(audio_path: str | Path, out_dir: str | Path) -> dict[str, Pat
         ref = wav.mean(0)
         wav = (wav - ref.mean()) / (ref.std() + 1e-8)
 
-        with torch.no_grad():
-            est = apply_model(model, wav[None], device="cpu", progress=False)[0]
-        est = est * ref.std() + ref.mean()
+        device = "cuda" if torch.cuda.is_available() else "cpu"
+        est = None
+        try:
+            model = model.to(device)
+            with torch.no_grad():
+                est = apply_model(model, wav[None], device=device, progress=False)[0]
+            est = est * ref.std() + ref.mean()
 
-        for name, source in zip(model.sources, est):
-            if name in stem_paths:
-                sf.write(str(stem_paths[name]), source.cpu().numpy().T, model.samplerate)
+            for name, source in zip(model.sources, est):
+                if name in stem_paths:
+                    sf.write(str(stem_paths[name]), source.detach().cpu().numpy().T, model.samplerate)
+        finally:
+            del wav
+            if est is not None:
+                del est
+            if device == "cuda" and torch.cuda.is_available():
+                torch.cuda.empty_cache()
+            gc.collect()
 
         valid_stems = {k: v for k, v in stem_paths.items() if v.exists()}
         if valid_stems:

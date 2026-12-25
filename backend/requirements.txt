@@ -1,8 +1,5 @@
-# Generated compatibility shim for Plan 2 H3.
-# Source of truth is now ``pyproject.toml`` (PEP 621). Regenerate this file
-# with ``pip-compile --extra dev pyproject.toml -o requirements.txt`` (or
-# the ``uv`` equivalent) whenever you change deps. Existing CI / Docker
-# workflows that ``pip install -r requirements.txt`` continue to work.
+# Generated compatibility shim synced with backend/pyproject.toml (REC-OPS-03).
+# Source of truth is ``backend/pyproject.toml`` (PEP 621).
 
 # === Web Framework ===
 fastapi>=0.115.0
@@ -14,74 +11,64 @@ pydantic>=2.9.0
 pydantic-settings>=2.6.0
 python-dotenv>=1.0.1
 
-# === LangChain ===
+# === LangChain + LangGraph ===
 langchain>=0.3.0
 langchain-core>=0.3.0
 langchain-openai>=0.2.0
-langchain-anthropic>=1.4.0
-langchain-google-genai>=4.0.0
 langchain-community>=0.3.0
 langgraph>=0.2.0
 langgraph-checkpoint-mongodb>=0.4.0
+langgraph-checkpoint-sqlite>=2.0.0
+
+# === Persistence & Embedded OLAP ===
 motor>=3.6.0
+aiosqlite>=0.20.0
+duckdb>=1.1.0
 
-# === Vector Store (pick one) ===
-
-# === Audio Processing ===
+# === Audio Processing & ONNX Runtime ===
 librosa>=0.10.2
 soundfile>=0.12.1
-# 2026 yt-dlp requires the EJS challenge solver + a JS runtime (Deno or Node).
-# pip can't install either — install Deno separately (`npm i -g deno-bin` works
-# without sudo) OR pass `--js-runtimes node:$(which node)` to yt-dlp at runtime.
+onnxruntime>=1.18.0; sys_platform != 'win32'
+onnxruntime-directml>=1.18.0; sys_platform == 'win32'
+mido>=1.3.0
 yt-dlp>=2026.03.13
 
-# === Music platform integrations (Plan v2) ===
-# Spotify Web API audio-features is dead for new apps as of Nov 2024 + Feb 2026,
-# so we use spotipy only for track metadata + ToS-clean iframe embed playback.
-# Deezer (no auth) + MusicBrainz handle search; LRCLIB handles synced lyrics;
-# AcoustID enriches uploads with MBID (degrades gracefully if `fpcalc` missing).
+# === Music platform integrations ===
 spotipy>=2.24.0
 pyacoustid>=1.3.1
-# Bundled static ffmpeg wheel — lets the worker run on machines without
-# system ffmpeg (CI containers, fresh dev boxes). We still prefer
-# system ffmpeg if `which ffmpeg` finds one.
+httpx>=0.27.0
 imageio-ffmpeg>=0.5.1
 
 # === Music theory analysis ===
 music21>=10.3.0
 
-# === Music ML Models ===
-# All pre-trained, no training needed
-# madmom>=0.16.1  # WARN: unmaintained since 2018; we keep librosa fallback
-# basic-pitch>=0.4.0
-# demucs is heavy -- uncomment if running stem separation locally
-# demucs>=4.0.1
-# autochord>=0.1.2  # optional simpler alternative to madmom
-
-# === Token counting ===
-
-# === Async & Caching ===
+# === Async, Queue, Cache & Real-Time Jam CRDT ===
 redis>=5.2.0
 taskiq>=0.11.0
 taskiq-redis>=0.5.0
 taskiq-fastapi>=0.3.0
 slowapi>=0.1.9
 sse-starlette>=2.1.0
+pycrdt>=0.10.0
+pycrdt-websocket>=0.15.0
 
-# === Auth (Plan 2 D4, opt-in) ===
+# === Auth ===
 PyJWT>=2.9.0
 bcrypt>=4.2.0
 
-# === Observability (Plan 2 H1) ===
+# === Observability ===
 opentelemetry-api>=1.27.0
 opentelemetry-sdk>=1.27.0
 opentelemetry-exporter-otlp-proto-http>=1.27.0
-# celery>=5.4.0  # uncomment for async task queue
+sentry-sdk[fastapi]>=2.0.0
 
-# === Testing ===
+# === YAML ===
+PyYAML>=6.0
+
+# === Testing & Tooling ===
 pytest>=8.3.0
 pytest-asyncio>=0.24.0
-httpx>=0.27.0
-
-# === Dev ===
+pytest-playwright>=0.6.0
+ruff>=0.7.0
+mypy>=1.13.0
 ipython>=8.29.0

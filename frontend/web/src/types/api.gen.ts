@@ -4,55 +4,6 @@
  */
 
 export interface paths {
-    "/health": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Health
-         * @description Liveness probe.
-         *
-         *     Cheap and always-200 so orchestrators can use this for "is the process
-         *     alive" without depending on downstream services. For dependency state,
-         *     see :func:`readiness`.
-         */
-        get: operations["health_health_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/health/ready": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Readiness
-         * @description Readiness probe — pings Mongo and Redis, surfaces per-dependency state.
-         *
-         *     Returns 200 only when every required dependency is reachable, 503
-         *     otherwise with the per-dep breakdown. Use this for Kubernetes
-         *     ``readinessProbe`` so traffic doesn't hit a node whose Mongo connection
-         *     is wedged.
-         */
-        get: operations["readiness_health_ready_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/v1/analyze": {
         parameters: {
             query?: never;
@@ -65,6 +16,10 @@ export interface paths {
         /**
          * Analyze
          * @description Kicks off the audio chord and theory analysis pipeline.
+         *
+         *     Security (Phase 6 G1): ownership is derived from the auth token, never a
+         *     client-supplied field. Anonymous callers (default config, no token) get
+         *     ``user_id=None`` — a public analysis, exactly as before.
          */
         post: operations["analyze_api_v1_analyze_post"];
         delete?: never;
@@ -82,15 +37,544 @@ export interface paths {
         };
         /**
          * Get Analysis
-         * @description Retrieves the current status or completed result of a song analysis job from MongoDB.
+         * @description Retrieves the current status or completed result of a song analysis job.
          *
          *     Pass ``?instrument=guitar`` (etc.) to receive the matching instrument guide;
          *     omitting it returns no guide rather than an arbitrary one.
+         *
+         *     Security (Phase 6 G2): an authenticated caller may only read an OWNED
+         *     analysis they own; anonymous analyses (``user_id is None``) stay public —
+         *     so the cache fast-path is preserved unchanged for anonymous deployments,
+         *     and ownership is enforced *before* the cache can leak an owned payload.
          */
         get: operations["get_analysis_api_v1_analyze__job_id__get"];
         put?: never;
         post?: never;
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/jobs/{job_id}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Cancel Job
+         * @description Cooperatively cancel an in-flight analysis job.
+         */
+        post: operations["cancel_job_api_v1_jobs__job_id__cancel_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/jobs/{job_id}/progress": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Analysis Progress
+         * @description Server-Sent Events stream of analysis progress.
+         *
+         *     Protocol (Plan 2 D6 — tagged events):
+         *         event: chunk    data: {status, progress, message, ...}   (repeated)
+         *         event: done     data: {job_id, status: "done", ...}      (terminal)
+         *         event: error    data: {code, message}                    (terminal)
+         *         : heartbeat                                              (keepalive every 15s)
+         *
+         *     Reactive Redis Pub/Sub:
+         *         Subscribes directly to ``job:progress:{job_id}``, eliminating the
+         *         polling sleep loop and emitting milestones with sub-millisecond latency.
+         */
+        get: operations["get_analysis_progress_api_v1_jobs__job_id__progress_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/chat": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Chat
+         * @description Grounded AURA chat (non-stream). Identity from the JWT when present;
+         *     in anonymous mode (require_auth=False) chat works without login under a
+         *     shared "anonymous" identity. session + history are server-owned;
+         *     over-budget turns refuse before the model.
+         */
+        post: operations["chat_api_v1_chat_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/chat/stream": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Chat Stream
+         * @description Grounded AURA chat (SSE). Same resolution as /chat (anonymous-allowed
+         *     when require_auth=False); streams context/scaffolding/tool/chunk/done/error
+         *     frames from stream_aura via EventSourceResponse.
+         */
+        post: operations["chat_stream_api_v1_chat_stream_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/chat/history/{session_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Chat History
+         * @description Owner-only chat history. Returns 404 (not 403) for a session the caller
+         *     doesn't own so we don't confirm the existence of someone else's session.
+         */
+        get: operations["get_chat_history_api_v1_chat_history__session_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/analyze": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Analyze
+         * @description Kicks off the audio chord and theory analysis pipeline.
+         *
+         *     Security (Phase 6 G1): ownership is derived from the auth token, never a
+         *     client-supplied field. Anonymous callers (default config, no token) get
+         *     ``user_id=None`` — a public analysis, exactly as before.
+         */
+        post: operations["analyze_analyze_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/analyze/{job_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Analysis
+         * @description Retrieves the current status or completed result of a song analysis job.
+         *
+         *     Pass ``?instrument=guitar`` (etc.) to receive the matching instrument guide;
+         *     omitting it returns no guide rather than an arbitrary one.
+         *
+         *     Security (Phase 6 G2): an authenticated caller may only read an OWNED
+         *     analysis they own; anonymous analyses (``user_id is None``) stay public —
+         *     so the cache fast-path is preserved unchanged for anonymous deployments,
+         *     and ownership is enforced *before* the cache can leak an owned payload.
+         */
+        get: operations["get_analysis_analyze__job_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/jobs/{job_id}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Cancel Job
+         * @description Cooperatively cancel an in-flight analysis job.
+         */
+        post: operations["cancel_job_jobs__job_id__cancel_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/jobs/{job_id}/progress": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Analysis Progress
+         * @description Server-Sent Events stream of analysis progress.
+         *
+         *     Protocol (Plan 2 D6 — tagged events):
+         *         event: chunk    data: {status, progress, message, ...}   (repeated)
+         *         event: done     data: {job_id, status: "done", ...}      (terminal)
+         *         event: error    data: {code, message}                    (terminal)
+         *         : heartbeat                                              (keepalive every 15s)
+         *
+         *     Reactive Redis Pub/Sub:
+         *         Subscribes directly to ``job:progress:{job_id}``, eliminating the
+         *         polling sleep loop and emitting milestones with sub-millisecond latency.
+         */
+        get: operations["get_analysis_progress_jobs__job_id__progress_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/chat": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Chat
+         * @description Grounded AURA chat (non-stream). Identity from the JWT when present;
+         *     in anonymous mode (require_auth=False) chat works without login under a
+         *     shared "anonymous" identity. session + history are server-owned;
+         *     over-budget turns refuse before the model.
+         */
+        post: operations["chat_chat_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/chat/stream": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Chat Stream
+         * @description Grounded AURA chat (SSE). Same resolution as /chat (anonymous-allowed
+         *     when require_auth=False); streams context/scaffolding/tool/chunk/done/error
+         *     frames from stream_aura via EventSourceResponse.
+         */
+        post: operations["chat_stream_chat_stream_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/chat/history/{session_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Chat History
+         * @description Owner-only chat history. Returns 404 (not 403) for a session the caller
+         *     doesn't own so we don't confirm the existence of someone else's session.
+         */
+        get: operations["get_chat_history_chat_history__session_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/theory/reharmonize": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Theory Reharmonize
+         * @description Deterministic reharmonization suggestions (Theory Lab).
+         *
+         *     Stateless: no auth, no db. Returns ``{"suggestions": [...]}`` where each
+         *     suggestion is ``{type, label, chord, explanation}``. ``request`` is required
+         *     by the slowapi limiter (keys the rate limit by IP).
+         */
+        post: operations["theory_reharmonize_api_v1_theory_reharmonize_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/theory/reharmonize": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Theory Reharmonize
+         * @description Deterministic reharmonization suggestions (Theory Lab).
+         *
+         *     Stateless: no auth, no db. Returns ``{"suggestions": [...]}`` where each
+         *     suggestion is ``{type, label, chord, explanation}``. ``request`` is required
+         *     by the slowapi limiter (keys the rate limit by IP).
+         */
+        post: operations["theory_reharmonize_theory_reharmonize_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/collections": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Collections
+         * @description List the caller's collections/setlists, newest first.
+         */
+        get: operations["list_collections_api_v1_collections_get"];
+        put?: never;
+        /**
+         * Create Collection
+         * @description Create a collection or ordered setlist owned by the caller.
+         */
+        post: operations["create_collection_api_v1_collections_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/collections/{cid}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Collection
+         * @description Return a collection with its songs hydrated in ``song_ids`` order.
+         *
+         *     Songs the caller can't read (owned by another user) are filtered out, and
+         *     ids with no matching analysis are skipped — but ``song_ids`` is returned
+         *     verbatim so the client can tell which entries dropped.
+         */
+        get: operations["get_collection_api_v1_collections__cid__get"];
+        /**
+         * Update Collection
+         * @description Update the provided (non-None) fields of a collection the caller owns.
+         */
+        put: operations["update_collection_api_v1_collections__cid__put"];
+        post?: never;
+        /**
+         * Delete Collection
+         * @description Delete a collection the caller owns.
+         */
+        delete: operations["delete_collection_api_v1_collections__cid__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/collections/{cid}/songs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Add Song To Collection
+         * @description Append a song (by job_id) to a collection the caller owns (idempotent).
+         */
+        post: operations["add_song_to_collection_api_v1_collections__cid__songs_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/collections/{cid}/songs/{job_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Remove Song From Collection
+         * @description Remove a song from a collection the caller owns.
+         */
+        delete: operations["remove_song_from_collection_api_v1_collections__cid__songs__job_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/collections": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Collections
+         * @description List the caller's collections/setlists, newest first.
+         */
+        get: operations["list_collections_collections_get"];
+        put?: never;
+        /**
+         * Create Collection
+         * @description Create a collection or ordered setlist owned by the caller.
+         */
+        post: operations["create_collection_collections_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/collections/{cid}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Collection
+         * @description Return a collection with its songs hydrated in ``song_ids`` order.
+         *
+         *     Songs the caller can't read (owned by another user) are filtered out, and
+         *     ids with no matching analysis are skipped — but ``song_ids`` is returned
+         *     verbatim so the client can tell which entries dropped.
+         */
+        get: operations["get_collection_collections__cid__get"];
+        /**
+         * Update Collection
+         * @description Update the provided (non-None) fields of a collection the caller owns.
+         */
+        put: operations["update_collection_collections__cid__put"];
+        post?: never;
+        /**
+         * Delete Collection
+         * @description Delete a collection the caller owns.
+         */
+        delete: operations["delete_collection_collections__cid__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/collections/{cid}/songs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Add Song To Collection
+         * @description Append a song (by job_id) to a collection the caller owns (idempotent).
+         */
+        post: operations["add_song_to_collection_collections__cid__songs_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/collections/{cid}/songs/{job_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Remove Song From Collection
+         * @description Remove a song from a collection the caller owns.
+         */
+        delete: operations["remove_song_from_collection_collections__cid__songs__job_id__delete"];
         options?: never;
         head?: never;
         patch?: never;
@@ -153,390 +637,6 @@ export interface paths {
          * @description Return the authenticated principal, or ``null`` when anonymous.
          */
         get: operations["whoami_api_v1_auth_me_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/library": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * List Library
-         * @description List previously-analyzed songs (Plan 3 A7).
-         *
-         *     Sorted by ``created_at`` descending. When ``user_id`` is provided we
-         *     will (in the auth-on world) filter to that user — for now we surface
-         *     the whole collection since ownership isn't enforced.
-         */
-        get: operations["list_library_api_v1_library_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/search": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Search Tracks
-         * @description Search the merged Deezer + MusicBrainz catalog.
-         *
-         *     Returns ``{results: [...]}`` where each entry has at minimum
-         *     ``title``, ``artist``, plus whichever of ``deezer_id``, ``mbid``,
-         *     ``preview_url``, ``image_url``, ``album``, ``year`` were resolved.
-         *
-         *     Deezer (no auth, rich metadata) + MusicBrainz (rate-limited 1/sec,
-         *     authoritative MBIDs) run in parallel. Merged and deduped by
-         *     ``(title.lower, artist.lower)``.
-         *
-         *     Cached for 1h via HybridCache — search queries are stable, and
-         *     the upstream APIs (especially MusicBrainz) have aggressive rate
-         *     limits we should respect.
-         */
-        get: operations["search_tracks_api_v1_search_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/lyrics": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Get Lyrics
-         * @description Fetch synced + plain lyrics from LRCLIB.
-         *
-         *     Returns ``{synced_lyrics, plain_lyrics, source}``. Both lyric
-         *     fields are empty strings on a no-match — the frontend interprets
-         *     that as "no lyrics available for this track".
-         *
-         *     ``duration`` (seconds) is optional but helps LRCLIB disambiguate
-         *     covers and live versions.
-         */
-        get: operations["get_lyrics_api_v1_lyrics_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/share/{job_id}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Share Analysis
-         * @description Read-only public view of a completed analysis (Plan 3 B8).
-         *
-         *     Same shape as ``GET /analyze/{job_id}`` but explicitly read-only,
-         *     requires no instrument selector, and is the documented stable URL for
-         *     "show this analysis to someone." Frontend builds the share link as
-         *     ``/s/{job_id}`` which proxies here.
-         */
-        get: operations["share_analysis_api_v1_share__job_id__get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/midi/{job_id}/{stem}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Export Midi
-         * @description Transcribe a stem (or the full mix) to MIDI (Plan 3 B10).
-         *
-         *     ``stem`` is one of ``vocals|drums|bass|other|full``. ``full`` runs
-         *     basic-pitch over the staged audio file (no stem separation required).
-         *     Other values look in ``stems_dir/{job_id}/{stem}.wav`` from the stem
-         *     separation step — if that file doesn't exist yet, returns 404.
-         */
-        get: operations["export_midi_api_v1_midi__job_id___stem__get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/stems/{job_id}/{stem}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Serve Stem
-         * @description Stream a separated stem WAV (Plan 3 A2 + B7).
-         *
-         *     ``stem`` is one of ``vocals|drums|bass|other``. Looks under
-         *     ``settings.stems_dir/{job_id}/{stem}.wav`` (the layout written by
-         *     ``stems_node`` via demucs).
-         */
-        get: operations["serve_stem_api_v1_stems__job_id___stem__get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/audio/{job_id}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Serve Audio
-         * @description Stream the analysed audio file by job id.
-         *
-         *     Looks for any file in ``audio_upload_dir`` whose name starts with the
-         *     job id (the upload pipeline stores them as ``{job_id}_{original_name}``,
-         *     and yt-dlp downloads are renamed to ``{job_id}_{video_id}.mp3`` by
-         *     ``ingest_node``). Falls back to a 404 envelope if nothing matches —
-         *     better than serving an arbitrary file.
-         */
-        get: operations["serve_audio_api_v1_audio__job_id__get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/jobs/{job_id}/progress": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Get Analysis Progress
-         * @description Server-Sent Events stream of analysis progress.
-         *
-         *     Protocol (Plan 2 D6 — tagged events):
-         *         event: chunk    data: {status, progress, message, ...}   (repeated)
-         *         event: done     data: {job_id, status: "done", ...}      (terminal)
-         *         event: error    data: {code, message}                    (terminal)
-         *
-         *     Successful jobs end with ``done``; downstream LLM failure or worker
-         *     crash ends with ``error``. The generator also exits promptly once the
-         *     HTTP client disconnects (``await request.is_disconnected()``) so a
-         *     closed browser tab doesn't keep us polling Redis for the full lifetime.
-         */
-        get: operations["get_analysis_progress_api_v1_jobs__job_id__progress_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/user": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Create Or Update User
-         * @description Registers user identity or updates musical preferences in MongoDB.
-         */
-        post: operations["create_or_update_user_api_v1_user_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/user/{user_id}/preferences": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Get User Preferences
-         * @description Read the user's persisted analyze/playback defaults (Plan 3 A8).
-         */
-        get: operations["get_user_preferences_api_v1_user__user_id__preferences_get"];
-        /**
-         * Update User Preferences
-         * @description Persist analyze/playback defaults (Plan 3 A8). Upserts the user row.
-         */
-        put: operations["update_user_preferences_api_v1_user__user_id__preferences_put"];
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/user/{user_id}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Get User Profile
-         * @description Fetches registered profile metadata from MongoDB.
-         */
-        get: operations["get_user_profile_api_v1_user__user_id__get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/chat": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Chat
-         * @description Grounded AURA chat (non-stream). Identity from the JWT; session +
-         *     history are server-owned; over-budget turns refuse before the model.
-         */
-        post: operations["chat_api_v1_chat_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/chat/stream": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Chat Stream
-         * @description Grounded AURA chat (SSE). Same resolution as /chat; streams
-         *     context/tool/chunk/done/error frames from stream_aura via
-         *     EventSourceResponse (client-disconnect + keepalive for free).
-         */
-        post: operations["chat_stream_api_v1_chat_stream_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/chat/history/{session_id}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Get Chat History
-         * @description Owner-only chat history. Returns 404 (not 403) for a session the caller
-         *     doesn't own so we don't confirm the existence of someone else's session.
-         */
-        get: operations["get_chat_history_api_v1_chat_history__session_id__get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/analyze": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Analyze
-         * @description Kicks off the audio chord and theory analysis pipeline.
-         */
-        post: operations["analyze_analyze_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/analyze/{job_id}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Get Analysis
-         * @description Retrieves the current status or completed result of a song analysis job from MongoDB.
-         *
-         *     Pass ``?instrument=guitar`` (etc.) to receive the matching instrument guide;
-         *     omitting it returns no guide rather than an arbitrary one.
-         */
-        get: operations["get_analysis_analyze__job_id__get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -610,6 +710,192 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/user": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Create Or Update User
+         * @description Update the *caller's own* identity/musical-preference fields.
+         *
+         *     Security (Phase 6 G1): identity is taken from the auth token, never the
+         *     client-supplied ``req.id`` (which is ignored — a body id that differs is
+         *     rejected). Uses ``update_one``/``$set`` on only the mutable fields so a
+         *     call can never clobber ``password_hash`` (which the old whole-document
+         *     ``replace_one`` silently wiped — an unauthenticated account-lockout).
+         */
+        post: operations["create_or_update_user_api_v1_user_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/user/{user_id}/preferences": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get User Preferences
+         * @description Read the user's persisted analyze/playback defaults (Plan 3 A8).
+         *
+         *     Security (Phase 6 G3): a caller may only read their own preferences. The
+         *     id mismatch is rejected (403) *before* the DB lookup so it can't be used
+         *     to probe which user_ids exist.
+         */
+        get: operations["get_user_preferences_api_v1_user__user_id__preferences_get"];
+        /**
+         * Update User Preferences
+         * @description Persist analyze/playback defaults (Plan 3 A8). Upserts the user row.
+         *
+         *     Security (Phase 6 G3): a caller may only modify their own preferences
+         *     (403 on id mismatch, checked before any write).
+         */
+        put: operations["update_user_preferences_api_v1_user__user_id__preferences_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/user/{user_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get User Profile
+         * @description Fetches registered profile metadata from MongoDB.
+         *
+         *     Security (Phase 6 G3): a caller may only read their own profile (403 on
+         *     id mismatch before the lookup).
+         */
+        get: operations["get_user_profile_api_v1_user__user_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/user": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Create Or Update User
+         * @description Update the *caller's own* identity/musical-preference fields.
+         *
+         *     Security (Phase 6 G1): identity is taken from the auth token, never the
+         *     client-supplied ``req.id`` (which is ignored — a body id that differs is
+         *     rejected). Uses ``update_one``/``$set`` on only the mutable fields so a
+         *     call can never clobber ``password_hash`` (which the old whole-document
+         *     ``replace_one`` silently wiped — an unauthenticated account-lockout).
+         */
+        post: operations["create_or_update_user_user_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/user/{user_id}/preferences": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get User Preferences
+         * @description Read the user's persisted analyze/playback defaults (Plan 3 A8).
+         *
+         *     Security (Phase 6 G3): a caller may only read their own preferences. The
+         *     id mismatch is rejected (403) *before* the DB lookup so it can't be used
+         *     to probe which user_ids exist.
+         */
+        get: operations["get_user_preferences_user__user_id__preferences_get"];
+        /**
+         * Update User Preferences
+         * @description Persist analyze/playback defaults (Plan 3 A8). Upserts the user row.
+         *
+         *     Security (Phase 6 G3): a caller may only modify their own preferences
+         *     (403 on id mismatch, checked before any write).
+         */
+        put: operations["update_user_preferences_user__user_id__preferences_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/user/{user_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get User Profile
+         * @description Fetches registered profile metadata from MongoDB.
+         *
+         *     Security (Phase 6 G3): a caller may only read their own profile (403 on
+         *     id mismatch before the lookup).
+         */
+        get: operations["get_user_profile_user__user_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/library": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Library
+         * @description List previously-analyzed songs (Plan 3 A7), newest first.
+         *
+         *     Identity comes from the JWT, never the query string (a client-supplied
+         *     ``user_id`` could otherwise enumerate another user's library — BOLA). When
+         *     a user is authenticated we filter to analyses they own; in anonymous mode
+         *     (no principal, ``require_auth=False``) we surface the shared collection,
+         *     matching single-tenant local use.
+         */
+        get: operations["list_library_api_v1_library_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/library": {
         parameters: {
             query?: never;
@@ -619,13 +905,74 @@ export interface paths {
         };
         /**
          * List Library
-         * @description List previously-analyzed songs (Plan 3 A7).
+         * @description List previously-analyzed songs (Plan 3 A7), newest first.
          *
-         *     Sorted by ``created_at`` descending. When ``user_id`` is provided we
-         *     will (in the auth-on world) filter to that user — for now we surface
-         *     the whole collection since ownership isn't enforced.
+         *     Identity comes from the JWT, never the query string (a client-supplied
+         *     ``user_id`` could otherwise enumerate another user's library — BOLA). When
+         *     a user is authenticated we filter to analyses they own; in anonymous mode
+         *     (no principal, ``require_auth=False``) we surface the shared collection,
+         *     matching single-tenant local use.
          */
         get: operations["list_library_library_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/search": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Search Tracks
+         * @description Search the merged Deezer + MusicBrainz catalog.
+         *
+         *     Returns ``{results: [...]}`` where each entry has at minimum
+         *     ``title``, ``artist``, plus whichever of ``deezer_id``, ``mbid``,
+         *     ``preview_url``, ``image_url``, ``album``, ``year`` were resolved.
+         *
+         *     Deezer (no auth, rich metadata) + MusicBrainz (rate-limited 1/sec,
+         *     authoritative MBIDs) run in parallel. Merged and deduped by
+         *     ``(title.lower, artist.lower)``.
+         *
+         *     Cached for 1h via HybridCache — search queries are stable, and
+         *     the upstream APIs (especially MusicBrainz) have aggressive rate
+         *     limits we should respect.
+         */
+        get: operations["search_tracks_api_v1_search_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/lyrics": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Lyrics
+         * @description Fetch synced + plain lyrics from LRCLIB.
+         *
+         *     Returns ``{synced_lyrics, plain_lyrics, source}``. Both lyric
+         *     fields are empty strings on a no-match — the frontend interprets
+         *     that as "no lyrics available for this track".
+         *
+         *     ``duration`` (seconds) is optional but helps LRCLIB disambiguate
+         *     covers and live versions.
+         */
+        get: operations["get_lyrics_api_v1_lyrics_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -693,6 +1040,33 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/share/{job_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Share Analysis
+         * @description Read-only share view of a completed analysis (Plan 3 B8).
+         *
+         *     Security (REC-OPS-01):
+         *     - Rejects unsafe/traversal ``job_id`` slugs.
+         *     - Enforces ``resolve_readable`` ownership/publicity: anonymous analyses
+         *       (``user_id is None``) and explicitly ``is_public=True`` analyses are
+         *       publicly shareable; private owned analyses return 404 to non-owners.
+         *     - Rate-limited via ``read_rate_limit``.
+         */
+        get: operations["share_analysis_api_v1_share__job_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/share/{job_id}": {
         parameters: {
             query?: never;
@@ -702,14 +1076,138 @@ export interface paths {
         };
         /**
          * Share Analysis
-         * @description Read-only public view of a completed analysis (Plan 3 B8).
+         * @description Read-only share view of a completed analysis (Plan 3 B8).
          *
-         *     Same shape as ``GET /analyze/{job_id}`` but explicitly read-only,
-         *     requires no instrument selector, and is the documented stable URL for
-         *     "show this analysis to someone." Frontend builds the share link as
-         *     ``/s/{job_id}`` which proxies here.
+         *     Security (REC-OPS-01):
+         *     - Rejects unsafe/traversal ``job_id`` slugs.
+         *     - Enforces ``resolve_readable`` ownership/publicity: anonymous analyses
+         *       (``user_id is None``) and explicitly ``is_public=True`` analyses are
+         *       publicly shareable; private owned analyses return 404 to non-owners.
+         *     - Rate-limited via ``read_rate_limit``.
          */
         get: operations["share_analysis_share__job_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/midi/{job_id}/{stem}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Export Midi
+         * @description Transcribe a stem (or the full mix) to MIDI (Plan 3 B10).
+         *
+         *     ``stem`` is one of ``vocals|drums|bass|other|full``. ``full`` runs
+         *     basic-pitch over the staged audio file (no stem separation required).
+         *     Other values look in ``stems_dir/{job_id}/{stem}.wav`` from the stem
+         *     separation step — if that file doesn't exist yet, returns 404.
+         */
+        get: operations["export_midi_api_v1_midi__job_id___stem__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/stems/{job_id}/{stem}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Serve Stem
+         * @description Stream a separated stem WAV (Plan 3 A2 + B7).
+         *
+         *     ``stem`` is one of ``vocals|drums|bass|other``. Looks under
+         *     ``settings.stems_dir/{job_id}/{stem}.wav`` (the layout written by
+         *     ``stems_node`` via demucs).
+         */
+        get: operations["serve_stem_api_v1_stems__job_id___stem__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/stems/{job_id}/{stem}/opus": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Serve Stem Opus
+         * @description Stream a separated stem transcoded to 192k Opus.
+         *
+         *     Checks if {stem}.opus exists in settings.stems_dir / job_id /. If not,
+         *     transcodes from {stem}.wav via ffmpeg or soundfile and caches it.
+         */
+        get: operations["serve_stem_opus_api_v1_stems__job_id___stem__opus_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/audio/{job_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Serve Audio
+         * @description Stream the analysed audio file by job id.
+         *
+         *     Looks for any file in ``audio_upload_dir`` whose name starts with the
+         *     job id (the upload pipeline stores them as ``{job_id}_{original_name}``,
+         *     and yt-dlp downloads are renamed to ``{job_id}_{video_id}.mp3`` by
+         *     ``ingest_node``). Falls back to a 404 envelope if nothing matches —
+         *     better than serving an arbitrary file.
+         *
+         *     Security (Phase 6 G2): owned audio is gated to its owner; anonymous audio
+         *     stays public so the ``/share`` player (which embeds ``/audio/{job_id}``
+         *     token-less) keeps working.
+         */
+        get: operations["serve_audio_api_v1_audio__job_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/audio/{job_id}/opus": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Serve Audio Opus
+         * @description Stream the analysed full audio mix transcoded to 192k Opus.
+         */
+        get: operations["serve_audio_opus_api_v1_audio__job_id__opus_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -767,6 +1265,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/stems/{job_id}/{stem}/opus": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Serve Stem Opus
+         * @description Stream a separated stem transcoded to 192k Opus.
+         *
+         *     Checks if {stem}.opus exists in settings.stems_dir / job_id /. If not,
+         *     transcodes from {stem}.wav via ffmpeg or soundfile and caches it.
+         */
+        get: operations["serve_stem_opus_stems__job_id___stem__opus_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/audio/{job_id}": {
         parameters: {
             query?: never;
@@ -783,6 +1304,10 @@ export interface paths {
          *     and yt-dlp downloads are renamed to ``{job_id}_{video_id}.mp3`` by
          *     ``ingest_node``). Falls back to a 404 envelope if nothing matches —
          *     better than serving an arbitrary file.
+         *
+         *     Security (Phase 6 G2): owned audio is gated to its owner; anonymous audio
+         *     stays public so the ``/share`` player (which embeds ``/audio/{job_id}``
+         *     token-less) keeps working.
          */
         get: operations["serve_audio_audio__job_id__get"];
         put?: never;
@@ -793,7 +1318,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/jobs/{job_id}/progress": {
+    "/audio/{job_id}/opus": {
         parameters: {
             query?: never;
             header?: never;
@@ -801,20 +1326,194 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Get Analysis Progress
-         * @description Server-Sent Events stream of analysis progress.
+         * Serve Audio Opus
+         * @description Stream the analysed full audio mix transcoded to 192k Opus.
+         */
+        get: operations["serve_audio_opus_audio__job_id__opus_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/jam/create": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Create Jam Room
+         * @description Create a new collaborative jam room.
+         */
+        post: operations["create_jam_room_api_v1_jam_create_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/jam/{room_id}/info": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Jam Room Info
+         * @description Retrieve current state and participant awareness for a room.
+         */
+        get: operations["get_jam_room_info_api_v1_jam__room_id__info_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/jam/create": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Create Jam Room
+         * @description Create a new collaborative jam room.
+         */
+        post: operations["create_jam_room_jam_create_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/jam/{room_id}/info": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Jam Room Info
+         * @description Retrieve current state and participant awareness for a room.
+         */
+        get: operations["get_jam_room_info_jam__room_id__info_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/analytics/transitions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Harmonic Transitions
+         * @description Return harmonic chord bigram transition probabilities scoped to readable songs.
+         */
+        get: operations["get_harmonic_transitions_api_v1_analytics_transitions_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/analytics/frequencies": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Musicology Frequencies
+         * @description Return top chords, key distribution, tempo statistics, and progression n-grams.
+         */
+        get: operations["get_musicology_frequencies_api_v1_analytics_frequencies_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/analytics/transitions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Harmonic Transitions
+         * @description Return harmonic chord bigram transition probabilities scoped to readable songs.
+         */
+        get: operations["get_harmonic_transitions_analytics_transitions_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/analytics/frequencies": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Musicology Frequencies
+         * @description Return top chords, key distribution, tempo statistics, and progression n-grams.
+         */
+        get: operations["get_musicology_frequencies_analytics_frequencies_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/health": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Health
+         * @description Liveness probe.
          *
-         *     Protocol (Plan 2 D6 — tagged events):
-         *         event: chunk    data: {status, progress, message, ...}   (repeated)
-         *         event: done     data: {job_id, status: "done", ...}      (terminal)
-         *         event: error    data: {code, message}                    (terminal)
-         *
-         *     Successful jobs end with ``done``; downstream LLM failure or worker
-         *     crash ends with ``error``. The generator also exits promptly once the
-         *     HTTP client disconnects (``await request.is_disconnected()``) so a
-         *     closed browser tab doesn't keep us polling Redis for the full lifetime.
+         *     Cheap and always-200 so orchestrators can use this for "is the process
+         *     alive" without depending on downstream services. For dependency state,
+         *     see :func:`readiness`.
          */
-        get: operations["get_analysis_progress_jobs__job_id__progress_get"];
+        get: operations["health_health_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -823,27 +1522,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/user": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Create Or Update User
-         * @description Registers user identity or updates musical preferences in MongoDB.
-         */
-        post: operations["create_or_update_user_user_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/user/{user_id}/preferences": {
+    "/health/ready": {
         parameters: {
             query?: never;
             header?: never;
@@ -851,98 +1530,10 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Get User Preferences
-         * @description Read the user's persisted analyze/playback defaults (Plan 3 A8).
+         * Readiness
+         * @description Readiness probe — checks configured DB (MongoDB or SQLite WAL) and Redis.
          */
-        get: operations["get_user_preferences_user__user_id__preferences_get"];
-        /**
-         * Update User Preferences
-         * @description Persist analyze/playback defaults (Plan 3 A8). Upserts the user row.
-         */
-        put: operations["update_user_preferences_user__user_id__preferences_put"];
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/user/{user_id}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Get User Profile
-         * @description Fetches registered profile metadata from MongoDB.
-         */
-        get: operations["get_user_profile_user__user_id__get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/chat": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Chat
-         * @description Grounded AURA chat (non-stream). Identity from the JWT; session +
-         *     history are server-owned; over-budget turns refuse before the model.
-         */
-        post: operations["chat_chat_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/chat/stream": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Chat Stream
-         * @description Grounded AURA chat (SSE). Same resolution as /chat; streams
-         *     context/tool/chunk/done/error frames from stream_aura via
-         *     EventSourceResponse (client-disconnect + keepalive for free).
-         */
-        post: operations["chat_stream_chat_stream_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/chat/history/{session_id}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Get Chat History
-         * @description Owner-only chat history. Returns 404 (not 403) for a session the caller
-         *     doesn't own so we don't confirm the existence of someone else's session.
-         */
-        get: operations["get_chat_history_chat_history__session_id__get"];
+        get: operations["readiness_health_ready_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -955,6 +1546,14 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /**
+         * AddSongRequest
+         * @description Client → POST /collections/{cid}/songs.
+         */
+        AddSongRequest: {
+            /** Job Id */
+            job_id: string;
+        };
         /** AnalyzeResponse */
         AnalyzeResponse: {
             /** Job Id */
@@ -1010,8 +1609,6 @@ export interface components {
              * @default beginner
              */
             difficulty: string;
-            /** User Id */
-            user_id?: string | null;
             /** File */
             file?: string | null;
         };
@@ -1029,8 +1626,6 @@ export interface components {
              * @default beginner
              */
             difficulty: string;
-            /** User Id */
-            user_id?: string | null;
             /** File */
             file?: string | null;
         };
@@ -1055,6 +1650,8 @@ export interface components {
              * @default false
              */
             tutor_mode: boolean;
+            /** Llm Provider */
+            llm_provider?: string | null;
         };
         /**
          * ChatResponse
@@ -1124,6 +1721,67 @@ export interface components {
              * @default #8B5CF6
              */
             color: string;
+        };
+        /**
+         * CollectionCreateRequest
+         * @description Client → POST /collections. Identity (user_id) comes from the JWT, never
+         *     the body; ``_id`` is server-generated.
+         */
+        CollectionCreateRequest: {
+            /** Name */
+            name: string;
+            /**
+             * Kind
+             * @default collection
+             * @enum {string}
+             */
+            kind: "collection" | "setlist";
+            /** Description */
+            description?: string | null;
+            /**
+             * Song Ids
+             * @default []
+             */
+            song_ids: string[];
+        };
+        /**
+         * CollectionUpdateRequest
+         * @description Client → PUT /collections/{cid}. Only the provided (non-None) fields are
+         *     applied.
+         */
+        CollectionUpdateRequest: {
+            /** Name */
+            name?: string | null;
+            /** Description */
+            description?: string | null;
+            /** Song Ids */
+            song_ids?: string[] | null;
+        };
+        /** CreateJamRoomRequest */
+        CreateJamRoomRequest: {
+            /**
+             * Song Id
+             * @description Optional associated song/analysis ID
+             */
+            song_id?: string | null;
+            /**
+             * Initial Tempo
+             * @default 120
+             */
+            initial_tempo: number;
+        };
+        /** CreateJamRoomResponse */
+        CreateJamRoomResponse: {
+            /** Room Id */
+            room_id: string;
+            /** Ws Url */
+            ws_url: string;
+            /** Yjs Url */
+            yjs_url: string;
+            /** Config */
+            config: {
+                [key: string]: unknown;
+            };
         };
         /** HTTPValidationError */
         HTTPValidationError: {
@@ -1196,6 +1854,28 @@ export interface components {
             username: string;
             /** Password */
             password: string;
+        };
+        /**
+         * ReharmonizeRequest
+         * @description Client → POST /theory/reharmonize. Stateless deterministic theory —
+         *     no auth, no db. ``next_chord`` enables the secondary-dominant suggestion.
+         */
+        ReharmonizeRequest: {
+            /**
+             * Key
+             * @description Key, e.g. 'C major', 'A minor'
+             */
+            key: string;
+            /**
+             * Chord
+             * @description Chord symbol to reharmonize, e.g. 'C7'
+             */
+            chord: string;
+            /**
+             * Next Chord
+             * @description The following chord (enables V7/next)
+             */
+            next_chord?: string | null;
         };
         /**
          * RomanAnalysis
@@ -1451,7 +2131,7 @@ export interface components {
         /** UserRequest */
         UserRequest: {
             /** Id */
-            id: string;
+            id?: string | null;
             /** Username */
             username: string;
             /**
@@ -1487,48 +2167,6 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
-    health_health_get: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
-                };
-            };
-        };
-    };
-    readiness_health_ready_get: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-        };
-    };
     analyze_api_v1_analyze_post: {
         parameters: {
             query?: never;
@@ -1595,292 +2233,7 @@ export interface operations {
             };
         };
     };
-    signup_api_v1_auth_signup_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["SignUpRequest"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["AuthResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    login_api_v1_auth_login_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["LoginRequest"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["AuthResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    whoami_api_v1_auth_me_get: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
-                };
-            };
-        };
-    };
-    list_library_api_v1_library_get: {
-        parameters: {
-            query?: {
-                user_id?: string | null;
-                limit?: number;
-                offset?: number;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["LibraryResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    search_tracks_api_v1_search_get: {
-        parameters: {
-            query: {
-                q: string;
-                limit?: number;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    get_lyrics_api_v1_lyrics_get: {
-        parameters: {
-            query: {
-                track_name: string;
-                artist_name: string;
-                duration?: number | null;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    share_analysis_api_v1_share__job_id__get: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                job_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["AnalyzeResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    export_midi_api_v1_midi__job_id___stem__get: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                job_id: string;
-                stem: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    serve_stem_api_v1_stems__job_id___stem__get: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                job_id: string;
-                stem: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    serve_audio_api_v1_audio__job_id__get: {
+    cancel_job_api_v1_jobs__job_id__cancel_post: {
         parameters: {
             query?: never;
             header?: never;
@@ -1917,136 +2270,6 @@ export interface operations {
             header?: never;
             path: {
                 job_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    create_or_update_user_api_v1_user_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["UserRequest"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    get_user_preferences_api_v1_user__user_id__preferences_get: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                user_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["UserPreferences"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    update_user_preferences_api_v1_user__user_id__preferences_put: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                user_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["UserPreferences"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["UserPreferences"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    get_user_profile_api_v1_user__user_id__get: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                user_id: string;
             };
             cookie?: never;
         };
@@ -2235,6 +2458,781 @@ export interface operations {
             };
         };
     };
+    cancel_job_jobs__job_id__cancel_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_analysis_progress_jobs__job_id__progress_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    chat_chat_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ChatRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChatResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    chat_stream_chat_stream_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ChatRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_chat_history_chat_history__session_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    theory_reharmonize_api_v1_theory_reharmonize_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReharmonizeRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    theory_reharmonize_theory_reharmonize_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReharmonizeRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_collections_api_v1_collections_get: {
+        parameters: {
+            query?: {
+                limit?: number;
+                offset?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_collection_api_v1_collections_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CollectionCreateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_collection_api_v1_collections__cid__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                cid: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_collection_api_v1_collections__cid__put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                cid: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CollectionUpdateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_collection_api_v1_collections__cid__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                cid: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    add_song_to_collection_api_v1_collections__cid__songs_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                cid: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AddSongRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    remove_song_from_collection_api_v1_collections__cid__songs__job_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                cid: string;
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_collections_collections_get: {
+        parameters: {
+            query?: {
+                limit?: number;
+                offset?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_collection_collections_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CollectionCreateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_collection_collections__cid__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                cid: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_collection_collections__cid__put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                cid: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CollectionUpdateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_collection_collections__cid__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                cid: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    add_song_to_collection_collections__cid__songs_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                cid: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AddSongRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    remove_song_from_collection_collections__cid__songs__job_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                cid: string;
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    signup_api_v1_auth_signup_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SignUpRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    login_api_v1_auth_login_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LoginRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    whoami_api_v1_auth_me_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+        };
+    };
     signup_auth_signup_post: {
         parameters: {
             query?: never;
@@ -2323,150 +3321,18 @@ export interface operations {
             };
         };
     };
-    list_library_library_get: {
-        parameters: {
-            query?: {
-                user_id?: string | null;
-                limit?: number;
-                offset?: number;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["LibraryResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    search_tracks_search_get: {
-        parameters: {
-            query: {
-                q: string;
-                limit?: number;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    get_lyrics_lyrics_get: {
-        parameters: {
-            query: {
-                track_name: string;
-                artist_name: string;
-                duration?: number | null;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    share_analysis_share__job_id__get: {
+    create_or_update_user_api_v1_user_post: {
         parameters: {
             query?: never;
             header?: never;
-            path: {
-                job_id: string;
-            };
+            path?: never;
             cookie?: never;
         };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["AnalyzeResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UserRequest"];
             };
         };
-    };
-    export_midi_midi__job_id___stem__get: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                job_id: string;
-                stem: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
         responses: {
             /** @description Successful Response */
             200: {
@@ -2488,13 +3354,12 @@ export interface operations {
             };
         };
     };
-    serve_stem_stems__job_id___stem__get: {
+    get_user_preferences_api_v1_user__user_id__preferences_get: {
         parameters: {
             query?: never;
             header?: never;
             path: {
-                job_id: string;
-                stem: string;
+                user_id: string;
             };
             cookie?: never;
         };
@@ -2506,7 +3371,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["UserPreferences"];
                 };
             };
             /** @description Validation Error */
@@ -2520,16 +3385,20 @@ export interface operations {
             };
         };
     };
-    serve_audio_audio__job_id__get: {
+    update_user_preferences_api_v1_user__user_id__preferences_put: {
         parameters: {
             query?: never;
             header?: never;
             path: {
-                job_id: string;
+                user_id: string;
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UserPreferences"];
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {
@@ -2537,7 +3406,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["UserPreferences"];
                 };
             };
             /** @description Validation Error */
@@ -2551,12 +3420,12 @@ export interface operations {
             };
         };
     };
-    get_analysis_progress_jobs__job_id__progress_get: {
+    get_user_profile_api_v1_user__user_id__get: {
         parameters: {
             query?: never;
             header?: never;
             path: {
-                job_id: string;
+                user_id: string;
             };
             cookie?: never;
         };
@@ -2712,18 +3581,17 @@ export interface operations {
             };
         };
     };
-    chat_chat_post: {
+    list_library_api_v1_library_get: {
         parameters: {
-            query?: never;
+            query?: {
+                limit?: number;
+                offset?: number;
+            };
             header?: never;
             path?: never;
             cookie?: never;
         };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["ChatRequest"];
-            };
-        };
+        requestBody?: never;
         responses: {
             /** @description Successful Response */
             200: {
@@ -2731,7 +3599,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ChatResponse"];
+                    "application/json": components["schemas"]["LibraryResponse"];
                 };
             };
             /** @description Validation Error */
@@ -2745,18 +3613,17 @@ export interface operations {
             };
         };
     };
-    chat_stream_chat_stream_post: {
+    list_library_library_get: {
         parameters: {
-            query?: never;
+            query?: {
+                limit?: number;
+                offset?: number;
+            };
             header?: never;
             path?: never;
             cookie?: never;
         };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["ChatRequest"];
-            };
-        };
+        requestBody?: never;
         responses: {
             /** @description Successful Response */
             200: {
@@ -2764,7 +3631,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["LibraryResponse"];
                 };
             };
             /** @description Validation Error */
@@ -2778,12 +3645,213 @@ export interface operations {
             };
         };
     };
-    get_chat_history_chat_history__session_id__get: {
+    search_tracks_api_v1_search_get: {
+        parameters: {
+            query: {
+                q: string;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_lyrics_api_v1_lyrics_get: {
+        parameters: {
+            query: {
+                track_name: string;
+                artist_name: string;
+                duration?: number | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    search_tracks_search_get: {
+        parameters: {
+            query: {
+                q: string;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_lyrics_lyrics_get: {
+        parameters: {
+            query: {
+                track_name: string;
+                artist_name: string;
+                duration?: number | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    share_analysis_api_v1_share__job_id__get: {
         parameters: {
             query?: never;
             header?: never;
             path: {
-                session_id: string;
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AnalyzeResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    share_analysis_share__job_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AnalyzeResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    export_midi_api_v1_midi__job_id___stem__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                job_id: string;
+                stem: string;
             };
             cookie?: never;
         };
@@ -2805,6 +3873,598 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    serve_stem_api_v1_stems__job_id___stem__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                job_id: string;
+                stem: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    serve_stem_opus_api_v1_stems__job_id___stem__opus_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                job_id: string;
+                stem: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    serve_audio_api_v1_audio__job_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    serve_audio_opus_api_v1_audio__job_id__opus_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    export_midi_midi__job_id___stem__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                job_id: string;
+                stem: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    serve_stem_stems__job_id___stem__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                job_id: string;
+                stem: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    serve_stem_opus_stems__job_id___stem__opus_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                job_id: string;
+                stem: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    serve_audio_audio__job_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    serve_audio_opus_audio__job_id__opus_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_jam_room_api_v1_jam_create_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateJamRoomRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CreateJamRoomResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_jam_room_info_api_v1_jam__room_id__info_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                room_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_jam_room_jam_create_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateJamRoomRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CreateJamRoomResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_jam_room_info_jam__room_id__info_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                room_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_harmonic_transitions_api_v1_analytics_transitions_get: {
+        parameters: {
+            query?: {
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_musicology_frequencies_api_v1_analytics_frequencies_get: {
+        parameters: {
+            query?: {
+                limit?: number;
+                ngram?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_harmonic_transitions_analytics_transitions_get: {
+        parameters: {
+            query?: {
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_musicology_frequencies_analytics_frequencies_get: {
+        parameters: {
+            query?: {
+                limit?: number;
+                ngram?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    health_health_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+        };
+    };
+    readiness_health_ready_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
                 };
             };
         };

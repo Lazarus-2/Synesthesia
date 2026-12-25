@@ -1,56 +1,70 @@
 "use client";
 
-import React, { useEffect, useRef } from "react";
+import React, { useEffect, useRef, useState } from "react";
+import type { SignalsmithStretchNode } from "signalsmith-stretch";
 import { usePracticeStore } from "../../store/usePracticeStore";
-import { usePlayerStore } from "../../store/usePlayerStore";
+import { usePlayerStore, getWaveSurfer } from "../../store/usePlayerStore";
 import {
-  getSharedAudioContext,
+  acquireSharedAudioContext,
+  releaseSharedAudioContext,
+  getMasterGainNode,
   ensureAudioContextResumed,
-  initDualModeTransport,
+  getJamSlewRate,
+  subscribeJamSlewRate,
 } from "../../lib/audioGraph";
-import { isModeASupported, RingBufferState } from "../../lib/ringBuffer";
 
 /** Audio-engine bridge.
  *
- *  Routes the WaveSurfer-driven ``<audio>`` element through a SoundTouch
- *  Dual-Mode AudioWorklet:
+ *  Routes the WaveSurfer-driven ``<audio>`` element through the unified
+ *  single-context WebAudio graph and Signalsmith Stretch WASM AudioWorklet:
  *
- *      MediaElementAudioSourceNode → SoundTouch worklet → Master Bus → AudioDestinationNode
+ *      MediaElementAudioSourceNode → SignalsmithStretch → MasterGain → MasterAnalyser → AudioDestinationNode
  *
- *  Features Dual-Mode AudioWorklet Transport:
- *    - Mode A (when crossOriginIsolated && SharedArrayBuffer available):
- *        Lock-free SPSC Ring Buffer over SharedArrayBuffer with unbounded 32-bit monotonic pointers.
- *    - Mode B (when not crossOriginIsolated):
- *        Transferable Float32Array over MessagePort for cross-origin or iframe embedding.
- *
- *  The worklet does BOTH jobs the practice tools need:
- *    - ``pitchSemitones``  → transpose (±, pitch only, tempo unchanged)
- *    - ``playbackRate``    → pitch-PRESERVED time-stretch (clamped to [0.25, 2.0]).
+ *  - ``transpose`` (± semitones) → formant-preserving WASM pitch shift
+ *  - ``playbackRate`` * ``jamSlewRate`` → time-stretch (with pitchLock via preservesPitch)
  *
  *  Renders nothing (mounted once at the top of HomeClient).
  */
 export const AudioEngine: React.FC = () => {
-  const wavesurfer = usePlayerStore((s) => s.wavesurfer);
+  const wavesurferRevision = usePlayerStore((s) => s.wavesurferRevision);
   const isPlaying = usePlayerStore((s) => s.isPlaying);
   const transpose = usePracticeStore((s) => s.transpose);
   const pitchLock = usePracticeStore((s) => s.pitchLock);
   const playbackRate = usePracticeStore((s) => s.playbackRate);
+  const [jamSlewRate, setJamSlewState] = useState<number>(() => getJamSlewRate());
 
   const transposeRef = useRef(transpose);
+  const pitchLockRef = useRef(pitchLock);
+  const playbackRateRef = useRef(playbackRate);
+  const jamSlewRateRef = useRef(jamSlewRate);
+
   useEffect(() => {
     transposeRef.current = transpose;
   }, [transpose]);
+  useEffect(() => {
+    pitchLockRef.current = pitchLock;
+  }, [pitchLock]);
+  useEffect(() => {
+    playbackRateRef.current = playbackRate;
+  }, [playbackRate]);
+  useEffect(() => {
+    jamSlewRateRef.current = jamSlewRate;
+  }, [jamSlewRate]);
 
-  const transportRef = useRef<RingBufferState | null>(null);
+  useEffect(() => {
+    return subscribeJamSlewRate((rate) => {
+      setJamSlewState(rate);
+    });
+  }, []);
 
   const graphRef = useRef<{
     src: MediaElementAudioSourceNode;
-    soundTouchNode: AudioWorkletNode | null;
+    stretchNode: SignalsmithStretchNode | null;
     rawAudio: HTMLMediaElement;
     cleanup: () => void;
   } | null>(null);
 
-  // Resume AudioContext on playback start or user gesture to satisfy browser autoplay policy
+  // Resume shared AudioContext on playback start or user gesture
   useEffect(() => {
     if (isPlaying) {
       void ensureAudioContextResumed();
@@ -69,176 +83,173 @@ export const AudioEngine: React.FC = () => {
     };
   }, []);
 
-  // Build the unified audio graph once per media element
+  // Build the unified single-context audio graph once per media element
   useEffect(() => {
+    const wavesurfer = getWaveSurfer();
     if (!wavesurfer) return;
     const media: HTMLMediaElement | undefined = (
       wavesurfer as unknown as { getMediaElement?: () => HTMLMediaElement }
     ).getMediaElement?.();
     if (!media) return;
-    if (graphRef.current?.rawAudio === media) return; // already built
+    if (graphRef.current?.rawAudio === media) return;
 
     let cancelled = false;
+    let acquiredContext = false;
 
     (async () => {
-      // Prefer Tone's context if loaded, otherwise fallback to shared AudioContext
-      let rawCtx: AudioContext | null = null;
-      let toneCtx: any = null;
-
-      try {
-        const tone = await import("tone");
-        toneCtx = tone.getContext();
-        rawCtx = toneCtx.rawContext as unknown as AudioContext;
-      } catch {
-        rawCtx = getSharedAudioContext();
+      const rawCtx = acquireSharedAudioContext();
+      if (!rawCtx || cancelled) {
+        if (rawCtx) void releaseSharedAudioContext();
+        return;
       }
-
-      if (!rawCtx || cancelled) return;
+      acquiredContext = true;
 
       let src: MediaElementAudioSourceNode;
       try {
         src = rawCtx.createMediaElementSource(media);
       } catch (err) {
         console.warn("AudioEngine: createMediaElementSource failed:", err);
+        void releaseSharedAudioContext();
+        acquiredContext = false;
         return;
       }
 
-      // Initialize Dual-Mode Transport (Mode A vs Mode B)
-      const transport = initDualModeTransport();
-      transportRef.current = transport;
+      const masterGain = getMasterGainNode() ?? rawCtx.destination;
 
-      // Load SoundTouch / time-stretch worklet processor
-      let soundTouchNode: AudioWorkletNode | null = null;
+      let stretchNode: SignalsmithStretchNode | null = null;
       try {
-        if (toneCtx?.addAudioWorkletModule) {
-          await toneCtx.addAudioWorkletModule("/soundtouch-processor.js");
-          if (cancelled) return;
-          soundTouchNode = toneCtx.createAudioWorkletNode("soundtouch-processor", {
-            numberOfInputs: 1,
-            numberOfOutputs: 1,
-            outputChannelCount: [2],
-          });
-        } else if (rawCtx.audioWorklet?.addModule) {
-          await rawCtx.audioWorklet.addModule("/soundtouch-processor.js");
-          if (cancelled) return;
-          soundTouchNode = new AudioWorkletNode(rawCtx, "soundtouch-processor", {
-            numberOfInputs: 1,
-            numberOfOutputs: 1,
-            outputChannelCount: [2],
-          });
+        const SignalsmithStretch = (await import("signalsmith-stretch")).default;
+        if (cancelled) return;
+        stretchNode = await SignalsmithStretch(rawCtx, {
+          numberOfInputs: 1,
+          numberOfOutputs: 1,
+          outputChannelCount: [2],
+        });
+        if (cancelled) {
+          try {
+            stretchNode.disconnect();
+          } catch {
+            /* ignore */
+          }
+          return;
         }
       } catch (err) {
-        console.warn("AudioEngine: SoundTouch worklet unavailable, routing direct:", err);
-        soundTouchNode = null;
+        console.warn("AudioEngine: SignalsmithStretch worklet unavailable, routing direct:", err);
+        stretchNode = null;
       }
 
-      // Configure Dual-Mode transport on worklet port
-      if (soundTouchNode?.port) {
-        try {
-          if (transport.mode === "mode-a-sab" && transport.sharedBuffer) {
-            soundTouchNode.port.postMessage({
-              type: "INIT_TRANSPORT",
-              mode: "mode-a-sab",
-              sab: transport.sharedBuffer,
-              capacity: transport.capacity,
-              mask: transport.mask,
-            });
-          } else {
-            soundTouchNode.port.postMessage({
-              type: "INIT_TRANSPORT",
-              mode: "mode-b-port",
-              capacity: transport.capacity,
-            });
-          }
-        } catch {
-          /* ignore */
-        }
-      }
-
-      // Wire: src → [soundTouchNode] → destination
-      const dest = rawCtx.destination;
-      const stNode = soundTouchNode as unknown as AudioNode | null;
       let wired = false;
-
-      if (stNode) {
+      if (stretchNode) {
         try {
-          src.connect(stNode);
-          stNode.connect(dest);
+          src.connect(stretchNode);
+          stretchNode.connect(masterGain);
           wired = true;
         } catch (err) {
-          console.warn("AudioEngine: soundtouch connection failed, routing direct:", err);
-          try { src.disconnect(); } catch { /* */ }
-          try { stNode.disconnect(); } catch { /* */ }
-          soundTouchNode = null;
+          console.warn("AudioEngine: SignalsmithStretch connection failed, routing direct:", err);
+          try {
+            src.disconnect();
+          } catch {
+            /* ignore */
+          }
+          try {
+            stretchNode.disconnect();
+          } catch {
+            /* ignore */
+          }
+          stretchNode = null;
         }
       }
 
       if (!wired) {
         try {
-          src.connect(dest);
+          src.connect(masterGain);
         } catch (err) {
-          console.error("AudioEngine: direct output connection failed:", err);
+          console.error("AudioEngine: direct master output connection failed:", err);
         }
       }
 
-      // Seed initial transpose and clamped playback rate
-      if (soundTouchNode) {
-        const ps = soundTouchNode.parameters.get("pitchSemitones");
-        if (ps) ps.value = transposeRef.current;
+      const effectiveRate = Math.max(
+        0.25,
+        Math.min(2.0, playbackRateRef.current * jamSlewRateRef.current)
+      );
+      try {
+        wavesurfer.setPlaybackRate(effectiveRate, pitchLockRef.current);
+      } catch {
+        media.playbackRate = effectiveRate;
+      }
 
-        const pr = soundTouchNode.parameters.get("playbackRate");
-        if (pr) {
-          const safeRate = Math.max(0.25, Math.min(2.0, playbackRate));
-          pr.value = pitchLock ? safeRate : 1.0;
+      if (stretchNode) {
+        try {
+          await stretchNode.schedule({
+            active: true,
+            semitones: transposeRef.current,
+            rate: effectiveRate,
+            formantCompensation: true,
+          });
+        } catch {
+          /* ignore */
         }
       }
 
       graphRef.current = {
         src,
-        soundTouchNode,
+        stretchNode,
         rawAudio: media,
         cleanup: () => {
-          try { src.disconnect(); } catch { /* */ }
-          try { (soundTouchNode as unknown as AudioNode | null)?.disconnect(); } catch { /* */ }
+          try {
+            src.disconnect();
+          } catch {
+            /* ignore */
+          }
+          try {
+            stretchNode?.disconnect();
+          } catch {
+            /* ignore */
+          }
+          if (acquiredContext) {
+            acquiredContext = false;
+            void releaseSharedAudioContext();
+          }
         },
       };
     })();
 
     return () => {
       cancelled = true;
-    };
-  }, [wavesurfer]);
-
-  // Live transpose update
-  useEffect(() => {
-    const node = graphRef.current?.soundTouchNode;
-    const ps = node?.parameters.get("pitchSemitones");
-    if (ps) ps.value = transpose;
-  }, [transpose]);
-
-  // Live pitch-lock slowdown update clamped between [0.25, 2.0]
-  useEffect(() => {
-    const node = graphRef.current?.soundTouchNode;
-    const pr = node?.parameters.get("playbackRate");
-    if (pr) {
-      const safeRate = Math.max(0.25, Math.min(2.0, playbackRate));
-      pr.value = pitchLock ? safeRate : 1.0;
-    }
-  }, [pitchLock, playbackRate]);
-
-  // Cleanup on audio element change
-  useEffect(() => {
-    return () => {
-      const g = graphRef.current;
-      const liveMedia = (
-        wavesurfer as unknown as { getMediaElement?: () => HTMLMediaElement } | null
-      )?.getMediaElement?.();
-      if (g && g.rawAudio !== liveMedia) {
-        g.cleanup();
+      if (graphRef.current?.rawAudio === media) {
+        graphRef.current.cleanup();
         graphRef.current = null;
+      } else if (acquiredContext) {
+        acquiredContext = false;
+        void releaseSharedAudioContext();
       }
     };
-  }, [wavesurfer]);
+  }, [wavesurferRevision]);
+
+  // Live transpose, pitch-lock, playbackRate & Jam slew updates
+  useEffect(() => {
+    const wavesurfer = getWaveSurfer();
+    const effectiveRate = Math.max(0.25, Math.min(2.0, playbackRate * jamSlewRate));
+    if (wavesurfer) {
+      try {
+        wavesurfer.setPlaybackRate(effectiveRate, pitchLock);
+      } catch {
+        /* ignore if media not ready */
+      }
+    }
+
+    const stretchNode = graphRef.current?.stretchNode;
+    if (stretchNode) {
+      void stretchNode
+        .schedule({
+          active: true,
+          semitones: transpose,
+          rate: effectiveRate,
+          formantCompensation: true,
+        })
+        .catch(() => undefined);
+    }
+  }, [wavesurferRevision, transpose, pitchLock, playbackRate, jamSlewRate]);
 
   return null;
 };

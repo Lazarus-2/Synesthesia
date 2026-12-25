@@ -18,10 +18,14 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from backend.config import MAX_AUDIO_DURATION_S
 from backend.tools.music_constants import FLAT_TO_SHARP_KEYS as _FLAT_TO_SHARP
 from backend.tools.music_constants import NOTES as _NOTES
+
+if TYPE_CHECKING:
+    import numpy as np
 
 
 @dataclass(frozen=True)
@@ -60,20 +64,45 @@ _MAJOR_QUALITIES = frozenset(
 )
 
 
-def estimate_key_and_tempo(audio_path: str | Path) -> KeyTempoResult:
-    """Estimate key + tempo with confidences. Never raises; fallbacks score 0.0."""
+def estimate_key_and_tempo(
+    audio_path: str | Path | None = None,
+    y: np.ndarray | None = None,
+    sr: int | None = None,
+) -> KeyTempoResult:
+    """Estimate key + tempo with confidences. Never raises; fallbacks score 0.0.
+
+    Accepts either ``audio_path`` or preloaded ``(y, sr)`` audio arrays so
+    callers like ``features_node`` can decode audio once at 22050 Hz.
+    """
     import librosa
     import numpy as np
 
-    try:
-        y, sr = librosa.load(str(audio_path), sr=22050, duration=MAX_AUDIO_DURATION_S)
-    except Exception:
+    if y is not None:
+        audio = np.asarray(y, dtype=np.float32)
+        if audio.ndim > 1:
+            audio = librosa.to_mono(audio)
+        sample_rate = int(sr or 22050)
+        if sample_rate != 22050 and audio.size > 0:
+            audio = librosa.resample(audio, orig_sr=sample_rate, target_sr=22050)
+            sample_rate = 22050
+        y_arr = audio
+        sr_val = sample_rate
+    else:
+        if audio_path is None:
+            return KeyTempoResult("C major", 0.0, 120.0, 0.0)
+        try:
+            y_arr, sr_raw = librosa.load(str(audio_path), sr=22050, duration=MAX_AUDIO_DURATION_S)
+            sr_val = int(sr_raw)
+        except Exception:
+            return KeyTempoResult("C major", 0.0, 120.0, 0.0)
+
+    if y_arr.size == 0:
         return KeyTempoResult("C major", 0.0, 120.0, 0.0)
 
     # 1. Tempo (fallback estimate — features_node refines it from real beats)
     try:
-        onset_env = librosa.onset.onset_strength(y=y, sr=sr)
-        tempo, _ = librosa.beat.beat_track(onset_envelope=onset_env, sr=sr)
+        onset_env = librosa.onset.onset_strength(y=y_arr, sr=sr_val)
+        tempo, _ = librosa.beat.beat_track(onset_envelope=onset_env, sr=sr_val)
         tempo_val = float(tempo[0]) if isinstance(tempo, np.ndarray) else float(tempo)
         tempo_conf = _FALLBACK_TEMPO_CONFIDENCE if tempo_val > 0 else 0.0
         if tempo_val <= 0:
@@ -83,12 +112,15 @@ def estimate_key_and_tempo(audio_path: str | Path) -> KeyTempoResult:
 
     # 2. Key via Krumhansl-Schmuckler over the song-mean chroma
     try:
-        chroma = librosa.feature.chroma_cqt(y=y, sr=sr).mean(axis=1)
+        chroma = librosa.feature.chroma_cqt(y=y_arr, sr=sr_val).mean(axis=1)
         key, key_conf = _krumhansl_schmuckler(chroma)
     except Exception:
         key, key_conf = "C major", 0.0
 
     return KeyTempoResult(key, key_conf, tempo_val, tempo_conf)
+
+
+estimate_key = estimate_key_and_tempo
 
 
 def _krumhansl_schmuckler(chroma_vec) -> tuple[str, float]:

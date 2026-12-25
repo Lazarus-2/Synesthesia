@@ -2,12 +2,14 @@
 
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { useAnalysisStore } from "../../store/useAnalysisStore";
-import { usePlayerStore } from "../../store/usePlayerStore";
+import { usePlayerStore, getWaveSurfer } from "../../store/usePlayerStore";
 import { usePracticeStore } from "../../store/usePracticeStore";
 import { useReharmStore } from "../../store/useReharmStore";
-import { transposeChord, getChordColor, ensureBorderContrast } from "../../lib/music";
+import { useAppStore } from "../../store/useAppStore";
+import { transposeChord, getChordColor, getChordGlyph, ensureBorderContrast } from "../../lib/music";
 import type { RomanEntry, RomanModulation } from "../../types";
 import { formatTime } from "../../lib/format";
+import { DifficultyHeatmap } from "./DifficultyHeatmap";
 
 // ---------- small presentational sub-components ----------
 
@@ -18,7 +20,7 @@ const FunctionPill: React.FC<{ fn: string }> = ({ fn }) => {
     supertonic:        "bg-secondary/20 text-on-surface-variant",
     mediant:           "bg-tertiary/20 text-on-surface-variant",
     subdominant:       "bg-secondary-container/30 text-on-secondary-container",
-    dominant:          "bg-error/20 text-error-container",
+    dominant:          "bg-error/20 text-error",
     submediant:        "bg-tertiary/20 text-on-surface-variant",
     leading_tone:      "bg-surface-container-highest/60 text-on-surface-variant",
     secondary_dominant:"bg-yellow-400/20 text-yellow-300",
@@ -76,19 +78,18 @@ const ModulationChip: React.FC<{ mod: RomanModulation }> = ({ mod }) => (
 
 export const ChordTimeline: React.FC = () => {
   const { analysis } = useAnalysisStore();
-  const { currentTime, wavesurfer } = usePlayerStore();
+  const currentTime = usePlayerStore((s) => s.currentTime);
   const transpose = usePracticeStore((s) => s.transpose);
+  const paletteMode = useAppStore((s) => s.paletteMode);
   const openReharm = useReharmStore((s) => s.openFor);
 
-  // Hooks must run before any early return. Compute the active chord index up
-  // front (safe on an empty list), and auto-scroll it into view so the chords
-  // follow the music (Chordify-style) instead of drifting off-screen.
   const containerRef = useRef<HTMLDivElement | null>(null);
-  const activeRef = useRef<HTMLDivElement | null>(null);
-  const cardRefs = useRef<(HTMLDivElement | null)[]>([]);
+  const activeRef = useRef<HTMLButtonElement | null>(null);
+  const cardRefs = useRef<(HTMLButtonElement | null)[]>([]);
   const activeIdx = (analysis?.chords ?? []).findIndex(
     (c) => currentTime >= c.start && currentTime < c.end
   );
+
   // Roving tabindex state conforming to W3C APG Toolbar pattern:
   // Exactly one chord card has tabIndex=0, while all other chord cards have tabIndex=-1.
   const [rovingIdx, setRovingIdx] = useState<number>(0);
@@ -104,7 +105,6 @@ export const ChordTimeline: React.FC = () => {
     const c = containerRef.current;
     const a = activeRef.current;
     if (!c || !a) return;
-    // Centre the active card horizontally; scroll only the strip (not the page).
     const target = a.offsetLeft - c.clientWidth / 2 + a.clientWidth / 2;
     if (typeof c.scrollTo === "function") {
       c.scrollTo({ left: Math.max(0, target), behavior: "smooth" });
@@ -113,9 +113,6 @@ export const ChordTimeline: React.FC = () => {
     }
   }, [activeIdx]);
 
-  // Per-chord-index lookup maps from the time-aligned Roman entries. These
-  // depend only on the analysis, so memoize them — otherwise the O(entries ×
-  // chords) build reran on every currentTime tick (~10×/sec) during playback.
   const { entryByChordIdx, modulationBeforeIdx } = useMemo(() => {
     const chords = analysis?.chords ?? [];
     const entries: RomanEntry[] = analysis?.roman?.entries ?? [];
@@ -145,16 +142,16 @@ export const ChordTimeline: React.FC = () => {
     );
   }
 
-  // entryByChordIdx / modulationBeforeIdx are memoized above. Cadence comes
-  // from entry.cadence (already time-aligned per-entry by the backend).
-
   const handleChordClick = (startTime: number, idx: number, e: React.MouseEvent | React.KeyboardEvent) => {
     if (e.shiftKey && analysis?.chords) {
       openReharm(idx, analysis.chords[idx]);
       return;
     }
-    if (wavesurfer) {
-      wavesurfer.seekTo(startTime / wavesurfer.getDuration());
+    const ws = getWaveSurfer();
+    const dur = ws?.getDuration?.() ?? usePlayerStore.getState().duration;
+    usePlayerStore.getState().setCurrentTime(startTime);
+    if (ws && dur > 0) {
+      ws.seekTo(Math.min(0.999, Math.max(0, startTime / dur)));
     }
   };
 
@@ -166,38 +163,44 @@ export const ChordTimeline: React.FC = () => {
           const isPast = i < activeIdx;
           const isFuture = i > activeIdx;
           const entry = entryByChordIdx.get(i);
-          // I1: cadence comes from entry.cadence (time-aligned) — no index-space mismatch.
           const cadenceType = entry?.cadence ?? null;
           const modBefore = modulationBeforeIdx.get(i);
 
           const isRovingActive = i === rovingIdx;
-          const chordColor = getChordColor(chord.chord);
+          const displayChord = transpose !== 0 ? transposeChord(chord.chord, transpose) : chord.chord;
+          const chordColor = getChordColor(displayChord, paletteMode);
           const accessibleBorderColor = ensureBorderContrast(chordColor);
+          const fallbackGlyph = getChordGlyph(displayChord);
+
+          const ariaParts = [
+            `Chord ${chord.chord} at ${formatTime(chord.start)}`,
+            transpose !== 0 ? `transposed ${displayChord}` : "",
+            entry ? `${entry.numeral} ${entry.function.replace("_", " ")}` : "",
+            isActive ? "current" : "",
+          ].filter(Boolean);
 
           return (
             <React.Fragment key={i}>
               {modBefore && <ModulationChip mod={modBefore} />}
 
-              <div
+              <button
+                type="button"
                 ref={(el) => {
                   cardRefs.current[i] = el;
                   if (isActive) {
                     activeRef.current = el;
                   }
                 }}
-                role="button"
                 tabIndex={isRovingActive ? 0 : -1}
-                aria-label={`Chord ${chord.chord} at ${formatTime(chord.start)}${isActive ? ", current" : ""}`}
+                aria-label={ariaParts.join(", ")}
                 aria-current={isActive ? "time" : undefined}
                 className={`flex-shrink-0 rounded-lg flex flex-col items-center justify-center cursor-pointer transition-all duration-200 outline-none focus-visible:ring-2 focus-visible:ring-primary ${
                   isActive
                     ? "w-32 bg-surface-container-high border-2 transform scale-105 z-10"
-                    : "w-24 bg-surface-container-high border border-white/5 hover:border-white/20"
-                } ${isPast ? "opacity-50 hover:opacity-100" : ""} ${
-                  isFuture ? "opacity-70 hover:opacity-100" : ""
+                    : "w-24 bg-surface-container-high border border-white/15 hover:border-white/30"
+                } ${isPast ? "opacity-60 hover:opacity-100" : ""} ${
+                  isFuture ? "opacity-80 hover:opacity-100" : ""
                 } p-2 gap-1`}
-                // Synesthetic accent: the active chord glows + is bordered in its
-                // own Scriabin colour clamped to WCAG 2.2 SC 1.4.11 non-text contrast floor (CR >= 3.0:1).
                 style={
                   isActive
                     ? {
@@ -241,6 +244,13 @@ export const ChordTimeline: React.FC = () => {
                 }}
                 title="Click to seek · Shift-click to reharm"
               >
+                {/* CVD Palette Color Anchor */}
+                <span
+                  className="w-2.5 h-1 rounded-full shrink-0"
+                  style={{ backgroundColor: chordColor }}
+                  aria-hidden="true"
+                />
+
                 <span
                   className={`font-headline ${
                     isActive
@@ -248,15 +258,14 @@ export const ChordTimeline: React.FC = () => {
                       : "text-2xl font-medium text-on-surface"
                   }`}
                 >
-                  {transpose !== 0 ? transposeChord(chord.chord, transpose) : chord.chord}
+                  {displayChord}
                 </span>
 
-                {/* Roman numeral — entry.numeral already includes figured bass from music21.
-                    I2: Do NOT append an extra inversion suffix; numeral is the single source of truth. */}
+                {/* Roman numeral */}
                 {entry && (
                   <span
                     className={`font-headline ${
-                      isActive ? "text-lg font-semibold text-secondary-container" : "text-sm text-on-surface-variant"
+                      isActive ? "text-lg font-semibold text-secondary" : "text-sm text-on-surface-variant"
                     }`}
                     title={entry.is_secondary ? "Secondary dominant" : entry.is_borrowed ? "Borrowed chord" : entry.function}
                   >
@@ -270,10 +279,17 @@ export const ChordTimeline: React.FC = () => {
                   </span>
                 )}
 
-                {/* Function pill */}
-                {entry && <FunctionPill fn={entry.function} />}
+                {/* Dual-encoding geometric glyph: FunctionPill when Roman entry exists, quality glyph otherwise */}
+                {entry ? (
+                  <FunctionPill fn={entry.function} />
+                ) : (
+                  <span className="inline-flex items-center gap-1 text-[9px] font-semibold px-1.5 py-0.5 rounded-full bg-white/10 text-on-surface-variant">
+                    <span aria-hidden="true" className="text-[8px] opacity-80">{fallbackGlyph}</span>
+                    <span>{chord.chord === "N.C." ? "rest" : "chord"}</span>
+                  </span>
+                )}
 
-                {/* Cadence badge — sourced from entry.cadence (time-aligned, N.C.-safe) */}
+                {/* Cadence badge */}
                 {cadenceType && <CadenceBadge type={cadenceType} />}
 
                 {/* Timestamp */}
@@ -284,11 +300,14 @@ export const ChordTimeline: React.FC = () => {
                 >
                   {formatTime(chord.start)}
                 </span>
-              </div>
+              </button>
             </React.Fragment>
           );
         })}
       </div>
+
+      {/* Harmonic Difficulty Heatmap & 2-bar micro-looping */}
+      <DifficultyHeatmap />
     </section>
   );
 };

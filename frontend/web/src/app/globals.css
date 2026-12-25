@@ -41,11 +41,14 @@
   /* Utility */
   --color-outline: #9e8e7c;
   --color-outline-variant: #514535;
+  --color-warning: #fbbf24;
   --color-error: #ffb4ab;
   --color-error-container: #93000a;
   --color-inverse-surface: #dfe2f2;
   --color-inverse-on-surface: #2c303c;
   --color-surface-tint: #ffb955;
+  --color-surface-elevated: #1e2433;
+  --color-border-elevated: #64748b;
 
   /* Typography */
   --font-headline: "Newsreader", "Georgia", serif;
@@ -192,6 +195,32 @@ input[type=range].stem-slider::-webkit-slider-runnable-track {
 }
 .fade-in {
   animation: fade-in 0.4s ease both;
+}
+
+/* === AuraRing CSS breathing (zero 60fps React state churn) === */
+@keyframes aura-breathe {
+  0%, 100% {
+    opacity: var(--aura-min-opacity, 0.12);
+    transform: scale(1);
+  }
+  50% {
+    opacity: var(--aura-max-opacity, 0.2);
+    transform: scale(var(--aura-max-scale, 1.03));
+  }
+}
+.aura-breathe {
+  animation: aura-breathe 3s ease-in-out infinite;
+  will-change: opacity, transform;
+}
+
+/* Studio elevated surface & accessible focus ring tokens */
+.studio-card {
+  background-color: var(--color-surface-elevated);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+}
+.studio-focus:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px #0f131e, 0 0 0 4px var(--color-primary);
 }
 
 /* Accessibility: honour reduced-motion — kill decorative animation + smooth

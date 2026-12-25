@@ -70,30 +70,22 @@ def test_clean_audio_title_helper_moved_to_tasks():
 
 
 def test_main_imports_task_from_tasks_not_its_own_def():
-    """main.py uses the canonical task object from backend.tasks.
-
-    main.py still has a /analyze route that calls run_analysis_pipeline.kiq();
-    after the move it must reference the *same* task object that the worker
-    registered, i.e. the one defined in backend.tasks — not a second @broker.task
-    definition that would double-register under the same name.
-    """
+    """main.py delegates job enqueue to orchestrator / backend.tasks, never its own def."""
     import backend.main as main_mod
+    import backend.services.orchestrator as orch_mod
     import backend.tasks as tasks_mod
 
-    assert main_mod.run_analysis_pipeline is tasks_mod.run_analysis_pipeline
+    assert not hasattr(main_mod, "run_analysis_pipeline")
+    assert main_mod.get_orchestrator is orch_mod.get_orchestrator
+    assert callable(tasks_mod.run_analysis_pipeline.kiq)
 
 
 def test_main_no_longer_defines_write_dlq_or_clean_title():
-    """The moved helpers are absent from main.py and the API uses the tasks module object."""
-    import backend.main as main_mod
-    import backend.tasks as tasks_mod
-
-    # (a) The API's run_analysis_pipeline must be exactly the object defined in
-    # backend.tasks — not a second @broker.task definition in main.py.
-    assert main_mod.run_analysis_pipeline.__wrapped__ is tasks_mod.run_analysis_pipeline.__wrapped__
-
-    # (b) main.py source must not (re-)define these private helpers.
+    """The moved helpers are absent from main.py and the API delegates via orchestrator."""
     import pathlib
+
+    import backend.main as main_mod
+
     main_src = pathlib.Path(main_mod.__file__).read_text()
     assert "def _write_dlq" not in main_src, "main.py must not define _write_dlq"
     assert "def _clean_audio_title" not in main_src, "main.py must not define _clean_audio_title"

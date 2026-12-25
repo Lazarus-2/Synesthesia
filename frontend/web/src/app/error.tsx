@@ -7,6 +7,7 @@
 
 import React, { useEffect } from "react";
 import Link from "next/link";
+import { AlertCircle } from "lucide-react";
 
 interface ErrorProps {
   error: Error & { digest?: string };
@@ -24,12 +25,7 @@ export default function GlobalError({ error, reset }: ErrorProps) {
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-background">
       <div className="max-w-md w-full mx-4 glass-panel rounded-xl p-8 border border-error/30">
         <div className="flex items-center gap-3 mb-4">
-          <span
-            className="material-symbols-outlined text-3xl text-error"
-            style={{ fontVariationSettings: "'FILL' 1" }}
-          >
-            error
-          </span>
+          <AlertCircle className="w-8 h-8 text-error shrink-0" aria-hidden="true" />
           <h1 className="font-headline text-2xl font-medium text-on-surface">
             Something went wrong
           </h1>
@@ -38,7 +34,7 @@ export default function GlobalError({ error, reset }: ErrorProps) {
           {error.message || "An unexpected error occurred while rendering this page."}
         </p>
         {error.digest && (
-          <p className="text-xs text-outline-variant font-mono mb-6 break-all">
+          <p className="text-xs text-on-surface-variant font-mono mb-6 break-all">
             digest: {error.digest}
           </p>
         )}

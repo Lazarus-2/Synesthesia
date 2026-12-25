@@ -1,6 +1,7 @@
 "use client";
 
 import React from "react";
+import { Printer } from "lucide-react";
 import { useAnalysisStore } from "../../store/useAnalysisStore";
 import { usePracticeStore } from "../../store/usePracticeStore";
 import { transposeChord } from "../../lib/music";
@@ -144,7 +145,7 @@ export const ChordSheetButton: React.FC = () => {
       aria-label="Export printable chord sheet"
       className="flex items-center gap-1.5 px-3 py-1.5 rounded-full glass-panel text-xs font-medium text-on-surface-variant hover:text-primary hover:border-primary/30 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary"
     >
-      <span className="material-symbols-outlined text-[18px]">print</span>
+      <Printer className="w-4 h-4" aria-hidden="true" />
       Chord sheet
     </button>
   );

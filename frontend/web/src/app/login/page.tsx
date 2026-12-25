@@ -3,6 +3,7 @@
 import React, { useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
+import { AudioWaveform } from "lucide-react";
 import { useAuthStore } from "../../store/useAuthStore";
 import { useToastStore } from "../../store/useToastStore";
 
@@ -32,7 +33,7 @@ export default function LoginPage() {
         className="glass-panel rounded-xl p-8 w-full max-w-sm flex flex-col gap-4"
       >
         <Link href="/" className="flex items-center gap-2 justify-center mb-2">
-          <span className="material-symbols-outlined text-primary-container text-2xl" style={{ fontVariationSettings: "'FILL' 1" }}>graphic_eq</span>
+          <AudioWaveform className="w-6 h-6 text-primary-container" aria-hidden="true" />
           <span className="font-headline text-2xl font-semibold text-primary-container tracking-tight">Synesthesia</span>
         </Link>
         <h1 className="font-headline text-xl text-on-surface text-center">Welcome back</h1>
@@ -75,7 +76,7 @@ export default function LoginPage() {
         <p className="text-xs text-on-surface-variant text-center mt-2">
           New here? <Link href="/signup" className="text-primary hover:underline">Create an account</Link>
         </p>
-        <p className="text-xs text-outline-variant text-center">
+        <p className="text-xs text-on-surface-variant text-center">
           <Link href="/" className="hover:text-on-surface">← Continue as guest</Link>
         </p>
       </form>

@@ -2,13 +2,13 @@
 Multi-provider LLM factory with native provider support and fallback chains.
 Vault ref: 05-Production-Systems/02-Latency-Cost-Quality.md
 
-Supports 7 providers:
+Supports 7 providers (plus the ``'local'`` alias for ``'ollama'``):
   - 'openai':     Native ChatOpenAI (GPT-5.x family)
   - 'anthropic':  Native ChatAnthropic (Claude Sonnet 4 / Opus 4)
   - 'gemini':     Native ChatGoogleGenerativeAI (Gemini 3.x)
   - 'groq':       OpenAI-compat (Llama 3.3 on Groq LPU)
   - 'openrouter': OpenAI-compat (multi-model aggregator)
-  - 'ollama':     OpenAI-compat (local Qwen3, Gemma4, etc.)
+  - 'ollama':     OpenAI-compat (local Qwen3, Gemma4, etc.; alias: 'local')
   - 'unaware':    OpenAI-compat (local UnAware infrastructure via Command-Bridge, Cortex Strata, Colibri, llama-server)
 
 Fallback observability (Plan 2 B5)
@@ -117,7 +117,7 @@ def _bind_before_fallback(
     bare models are constructed lazily and exactly once each.
     """
     s = get_settings()
-    primary_name = (s.llm_provider or "ollama").lower()
+    primary_name = _normalize_provider(s.llm_provider)
 
     primary_bare = build_primary()
     primary_bound = transform(primary_bare)
@@ -125,7 +125,7 @@ def _bind_before_fallback(
     if build_fallback_or_none is None:
         return primary_bound
 
-    fallback_name = (s.llm_fallback_provider or "").lower()
+    fallback_name = _normalize_provider(s.llm_fallback_provider, default="")
     fallback_bare = build_fallback_or_none()
     fallback_bound = transform(fallback_bare)
 
@@ -135,6 +135,19 @@ def _bind_before_fallback(
         primary_name=primary_name,
         fallback_name=fallback_name,
     )
+
+
+_PROVIDER_ALIASES: dict[str, str] = {
+    "local": "ollama",
+}
+
+
+def _normalize_provider(provider: str | None, *, default: str = "ollama") -> str:
+    """Normalize provider strings and frontend aliases (e.g. ``'local'`` -> ``'ollama'``)."""
+    raw = (provider or default).strip().lower()
+    if not raw:
+        raw = default
+    return _PROVIDER_ALIASES.get(raw, raw)
 
 
 # Provider → default model mapping (May 2026)
@@ -303,6 +316,7 @@ def _build_provider_llm(
     Every model is built with a request timeout + bounded retries so a stuck
     provider connection fails fast into the fallback rather than hanging.
     """
+    provider = _normalize_provider(provider)
     resolved_model = model or _PROVIDER_DEFAULTS.get(provider, "qwen3:8b")
 
     if provider == "openai":
@@ -430,12 +444,13 @@ def _build_provider_llm(
     else:
         raise ValueError(
             f"Unknown LLM provider {provider!r}. "
-            f"Supported: openai, anthropic, gemini, groq, openrouter, ollama, unaware."
+            f"Supported: openai, anthropic, gemini, groq, openrouter, ollama (alias: local), unaware."
         )
 
 
 def _get_api_key(provider: str) -> str:
     """Resolve the correct API key for a provider from settings."""
+    provider = _normalize_provider(provider, default="")
     s = get_settings()
     key_map: dict[str, str] = {
         "openai": s.openai_api_key,
@@ -473,7 +488,7 @@ def _resolve_primary_and_fallback(
     the theory/instrument chains.
     """
     s = get_settings()
-    resolved_provider = (provider or s.llm_provider or "ollama").lower()
+    resolved_provider = _normalize_provider(provider or s.llm_provider)
     resolved_model = model or s.model_name
 
     logger.info("Building LLM: provider=%s, model=%s", resolved_provider, resolved_model or "(default)")
@@ -486,7 +501,7 @@ def _resolve_primary_and_fallback(
             api_key=_get_api_key(resolved_provider),
         )
 
-    fallback_provider = (s.llm_fallback_provider or "").lower()
+    fallback_provider = _normalize_provider(s.llm_fallback_provider, default="")
     if fallback_provider and fallback_provider != resolved_provider:
         logger.info(
             "Fallback configured: provider=%s, model=%s",
@@ -507,11 +522,15 @@ def _resolve_primary_and_fallback(
     return _build_primary, None, resolved_provider, None
 
 
-def build_llm(temperature: float = 0.2) -> BaseChatModel:
+def build_llm(
+    temperature: float = 0.2,
+    provider: str | None = None,
+    model: str | None = None,
+) -> BaseChatModel:
     """Build LLM with optional fallback chain.
 
     Returns a Runnable that:
-    1. Tries the primary provider (LLM_PROVIDER)
+    1. Tries the primary provider (LLM_PROVIDER or explicit *provider* override)
     2. Falls back to LLM_FALLBACK_PROVIDER on any exception
 
     Usage:
@@ -522,8 +541,8 @@ def build_llm(temperature: float = 0.2) -> BaseChatModel:
     ``build_structured_llm(MySchema)`` instead — it applies
     ``with_structured_output`` to each bare model before composing fallbacks.
     """
-    build_primary, build_fallback, provider, fallback_provider = _resolve_primary_and_fallback(
-        temperature
+    build_primary, build_fallback, resolved_provider, fallback_provider = _resolve_primary_and_fallback(
+        temperature, provider=provider, model=model
     )
 
     primary = build_primary()
@@ -533,7 +552,7 @@ def build_llm(temperature: float = 0.2) -> BaseChatModel:
         return _wrap_with_observable_fallback(
             primary,
             fallback,
-            primary_name=provider,
+            primary_name=resolved_provider,
             fallback_name=fallback_provider,
         )
 
@@ -704,7 +723,7 @@ def get_chat_model(
             )
 
     # Otherwise delegate to _build_provider_llm
-    resolved_provider = req_provider or (s.llm_provider or "ollama").lower()
+    resolved_provider = _normalize_provider(req_provider or s.llm_provider)
     resolved_model = model or s.model_name
     api_key = kwargs.get("api_key") or _get_api_key(resolved_provider)
     return _build_provider_llm(

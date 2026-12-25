@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState } from "react";
+import { ChevronDown, ChevronUp, Download, Music } from "lucide-react";
 import { useAnalysisStore } from "../../store/useAnalysisStore";
 import { API_V1 } from "../../lib/apiClient";
 
@@ -30,11 +31,13 @@ export const MIDIDownloadMenu: React.FC = () => {
         className="flex items-center gap-2 px-4 py-2 rounded-full glass-panel hover:border-primary/30 text-sm font-medium text-on-surface transition-colors"
         onClick={() => setOpen((v) => !v)}
       >
-        <span className="material-symbols-outlined text-[18px] text-primary">download</span>
+        <Download className="w-4 h-4 text-primary" aria-hidden="true" />
         Download MIDI
-        <span className="material-symbols-outlined text-[16px] text-on-surface-variant">
-          {open ? "expand_less" : "expand_more"}
-        </span>
+        {open ? (
+          <ChevronUp className="w-4 h-4 text-on-surface-variant" aria-hidden="true" />
+        ) : (
+          <ChevronDown className="w-4 h-4 text-on-surface-variant" aria-hidden="true" />
+        )}
       </button>
       {open && (
         <>
@@ -53,9 +56,7 @@ export const MIDIDownloadMenu: React.FC = () => {
                 download
                 onClick={() => setOpen(false)}
               >
-                <span className="material-symbols-outlined text-[16px] text-on-surface-variant">
-                  music_note
-                </span>
+                <Music className="w-4 h-4 text-on-surface-variant" aria-hidden="true" />
                 {s.label}
               </a>
             </li>

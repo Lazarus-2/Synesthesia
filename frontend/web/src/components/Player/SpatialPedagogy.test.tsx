@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import React from "react";
 import { render, screen, fireEvent, cleanup } from "@testing-library/react";
 import { PlayPanel } from "./PlayPanel";
@@ -11,7 +11,6 @@ import {
   computeSmoothnessScore,
   calculateFretWidth,
   GUITAR_TUNINGS,
-  CAGED_BOXES,
 } from "../../lib/music";
 import {
   isModeASupported,

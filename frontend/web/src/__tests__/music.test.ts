@@ -3,6 +3,8 @@ import {
   NOTES,
   transposeChord,
   SCRIABIN_COLORS,
+  OKABE_ITO_COLORS,
+  OKABE_ITO_PALETTE,
   VIRIDIS_COLORS,
   CLAMPED_VIRIDIS_PALETTE,
   DARK_SURFACE_HEX,
@@ -11,6 +13,7 @@ import {
   hexToRgb,
   rgbToHex,
   getRelativeLuminance,
+  getCielabLightness,
   computeContrastRatio,
   getAccessibleBorderColor,
   ensureBorderContrast,
@@ -93,29 +96,44 @@ describe("Music Library — WCAG 2.2 Non-Text Contrast & Color Science", () => {
     });
   });
 
-  describe("Dark-Mode Clamped Viridis Palette (CR >= 3.0:1)", () => {
-    it("contains 12 tokens all meeting WCAG 2.2 CR >= 3.0:1 against dark surface", () => {
+  describe("Dark-Mode Clamped Viridis & Okabe-Ito Palettes (L* >= 40, CR >= 3.09:1)", () => {
+    it("contains 12 Viridis tokens all meeting WCAG 2.2 CR >= 3.09:1 and L* >= 40 against dark surface", () => {
       expect(CLAMPED_VIRIDIS_PALETTE).toHaveLength(12);
       for (const color of CLAMPED_VIRIDIS_PALETTE) {
         const cr = computeContrastRatio(color, DARK_SURFACE_HEX);
-        expect(cr).toBeGreaterThanOrEqual(3.0);
+        expect(cr).toBeGreaterThanOrEqual(3.09);
+        expect(getCielabLightness(color)).toBeGreaterThanOrEqual(40.0);
       }
     });
 
-    it("maps all 12 chromatic pitch classes in VIRIDIS_COLORS with CR >= 3.0:1", () => {
+    it("maps all 12 chromatic pitch classes in VIRIDIS_COLORS with CR >= 3.09:1 and L* >= 40", () => {
       for (const note of NOTES) {
         const color = VIRIDIS_COLORS[note];
         expect(color).toBeDefined();
         const cr = computeContrastRatio(color, DARK_SURFACE_HEX);
-        expect(cr).toBeGreaterThanOrEqual(3.0);
+        expect(cr).toBeGreaterThanOrEqual(3.09);
+        expect(getCielabLightness(color)).toBeGreaterThanOrEqual(40.0);
       }
     });
 
-    it("allows getChordColor to select viridis palette", () => {
+    it("maps all 12 chromatic pitch classes in OKABE_ITO_COLORS with CR >= 3.09:1 and L* >= 40", () => {
+      expect(OKABE_ITO_PALETTE).toHaveLength(12);
+      for (const note of NOTES) {
+        const color = OKABE_ITO_COLORS[note];
+        expect(color).toBeDefined();
+        const cr = computeContrastRatio(color, DARK_SURFACE_HEX);
+        expect(cr).toBeGreaterThanOrEqual(3.09);
+        expect(getCielabLightness(color)).toBeGreaterThanOrEqual(40.0);
+      }
+    });
+
+    it("allows getChordColor to select viridis and okabe_ito palettes", () => {
       const scriabinC = getChordColor("C", "scriabin");
       const viridisC = getChordColor("C", "viridis");
+      const okabeC = getChordColor("C", "okabe_ito");
       expect(scriabinC).toBe("#FF0000");
-      expect(viridisC).toBe("#8b5cf6");
+      expect(viridisC).toBe("#31688e");
+      expect(okabeC).toBe("#E69F00");
     });
   });
 

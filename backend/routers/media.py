@@ -20,6 +20,9 @@ from backend.ratelimit import limiter
 router = APIRouter()
 
 
+_OPUS_SUPPORTED_RATES = frozenset({8000, 12000, 16000, 24000, 48000})
+
+
 def _transcode_audio_to_opus(src_path: Path, dst_path: Path) -> bool:
     """Transcode a source audio file to Opus format (192k) with caching."""
     dst_path.parent.mkdir(parents=True, exist_ok=True)
@@ -47,6 +50,17 @@ def _transcode_audio_to_opus(src_path: Path, dst_path: Path) -> bool:
         import soundfile as sf
 
         data, samplerate = sf.read(str(src_path))
+        if samplerate not in _OPUS_SUPPORTED_RATES:
+            from math import gcd
+
+            from scipy.signal import resample_poly
+
+            target_sr = 48000
+            divisor = gcd(target_sr, int(samplerate))
+            data = resample_poly(
+                data, target_sr // divisor, int(samplerate) // divisor, axis=0
+            )
+            samplerate = target_sr
         sf.write(str(tmp_dst), data, samplerate, format="OGG", subtype="OPUS")
         if tmp_dst.exists() and tmp_dst.stat().st_size > 0:
             tmp_dst.replace(dst_path)
@@ -78,6 +92,7 @@ async def export_midi(
     separation step — if that file doesn't exist yet, returns 404.
     """
     _reject_job_id_traversal(job_id)
+    _reject_job_id_traversal(stem)
     await _enforce_owned_read(job_id, principal, db)
     settings = get_settings()
     if stem == "full":
@@ -142,6 +157,7 @@ async def serve_stem(
     ``stems_node`` via demucs).
     """
     _reject_job_id_traversal(job_id)
+    _reject_job_id_traversal(stem)
     await _enforce_owned_read(job_id, principal, db)
     if stem not in ("vocals", "drums", "bass", "other"):
         raise HTTPException(status_code=400, detail=f"Unknown stem {stem!r}")
@@ -176,6 +192,7 @@ async def serve_stem_opus(
     transcodes from {stem}.wav via ffmpeg or soundfile and caches it.
     """
     _reject_job_id_traversal(job_id)
+    _reject_job_id_traversal(stem)
     await _enforce_owned_read(job_id, principal, db)
     if stem not in ("vocals", "drums", "bass", "other"):
         raise HTTPException(status_code=400, detail=f"Unknown stem {stem!r}")

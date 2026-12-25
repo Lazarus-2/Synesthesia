@@ -7,6 +7,9 @@ docs/audit/PHASE4_PREFLIGHT_AUDIT.md).
 
 from __future__ import annotations
 
+import asyncio
+import inspect
+
 import numpy as np
 import pytest
 
@@ -223,13 +226,20 @@ class TestBeatSync:
 
 
 class TestFeaturesNodeBeatThreading:
+    @staticmethod
+    def _call_features_node(nodes_mod, state):
+        res = nodes_mod.features_node(state)
+        if inspect.isawaitable(res):
+            return asyncio.run(res)
+        return res
+
     def test_features_node_passes_beat_times_to_detect_chords(self, monkeypatch):
         from backend.graph import nodes
         from backend.schemas import BeatEvent
 
         captured: dict = {}
 
-        def fake_detect(path, beats=None):
+        def fake_detect(path=None, beats=None, **_kwargs):
             captured["beats"] = beats
             return []
 
@@ -237,13 +247,13 @@ class TestFeaturesNodeBeatThreading:
 
         monkeypatch.setattr(
             "backend.ml.key_estimation.estimate_key_and_tempo",
-            lambda _p: KeyTempoResult("C major", 0.8, 120.0, 0.4),
+            lambda _p=None, **_kw: KeyTempoResult("C major", 0.8, 120.0, 0.4),
         )
         from backend.ml.beat_tracking import BeatTrackingResult
 
         monkeypatch.setattr(
             "backend.ml.beat_tracking.track_beats",
-            lambda _p: BeatTrackingResult(
+            lambda _p=None, **_kw: BeatTrackingResult(
                 beats=[
                     BeatEvent(time=0.5, beat_number=1, is_downbeat=True),
                     BeatEvent(time=1.0, beat_number=2),
@@ -253,9 +263,9 @@ class TestFeaturesNodeBeatThreading:
             ),
         )
         monkeypatch.setattr("backend.ml.chord_detection.detect_chords", fake_detect)
-        monkeypatch.setattr("backend.ml.structure_detection.detect_sections", lambda _p: [])
+        monkeypatch.setattr("backend.ml.structure_detection.detect_sections", lambda _p=None, **_kw: [])
 
-        nodes.features_node({"audio_path": "song.mp3", "retries": 0})
+        self._call_features_node(nodes, {"audio_path": "song.mp3", "retries": 0})
         assert captured["beats"] == [0.5, 1.0]
 
     def test_features_node_passes_none_when_no_beats(self, monkeypatch):
@@ -263,7 +273,7 @@ class TestFeaturesNodeBeatThreading:
 
         captured: dict = {}
 
-        def fake_detect(path, beats=None):
+        def fake_detect(path=None, beats=None, **_kwargs):
             captured["beats"] = beats
             return []
 
@@ -271,17 +281,17 @@ class TestFeaturesNodeBeatThreading:
 
         monkeypatch.setattr(
             "backend.ml.key_estimation.estimate_key_and_tempo",
-            lambda _p: KeyTempoResult("C major", 0.8, 120.0, 0.4),
+            lambda _p=None, **_kw: KeyTempoResult("C major", 0.8, 120.0, 0.4),
         )
         from backend.ml.beat_tracking import BeatTrackingResult
 
         monkeypatch.setattr(
-            "backend.ml.beat_tracking.track_beats", lambda _p: BeatTrackingResult()
+            "backend.ml.beat_tracking.track_beats", lambda _p=None, **_kw: BeatTrackingResult()
         )
         monkeypatch.setattr("backend.ml.chord_detection.detect_chords", fake_detect)
-        monkeypatch.setattr("backend.ml.structure_detection.detect_sections", lambda _p: [])
+        monkeypatch.setattr("backend.ml.structure_detection.detect_sections", lambda _p=None, **_kw: [])
 
-        nodes.features_node({"audio_path": "song.mp3", "retries": 0})
+        self._call_features_node(nodes, {"audio_path": "song.mp3", "retries": 0})
         assert captured["beats"] is None
 
 

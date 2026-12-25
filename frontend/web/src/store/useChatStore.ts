@@ -1,9 +1,17 @@
 import { create } from 'zustand';
 import { ChatMessage } from '../types';
-import { API_V1, consumeSse, ApiError } from '../lib/apiClient';
+import { API_V1, consumeSse, ApiError, type ScaffoldingStateEvent } from '../lib/apiClient';
 import { getAuthToken } from './useAuthStore';
+import { useAppStore } from './useAppStore';
 
 const SESSION_KEY = 'synesthesia.chat.session';
+
+const BLOOM_LEVEL_LABELS: Record<number, string> = {
+  1: 'Perception (Remember / Listen)',
+  2: 'Pattern Discovery (Understand / Compare)',
+  3: 'Theoretical Synthesis (Analyze / Synthesize)',
+  4: 'Creative Application (Create / Practice)',
+};
 
 function readSession(): string | null {
   if (typeof window === 'undefined') return null;
@@ -20,6 +28,15 @@ function writeSession(id: string | null) {
 
 export interface ToolStatus { name: string; phase: 'start' | 'end' | 'error'; }
 
+export interface ScaffoldingStateView {
+  level: number;
+  level_name: string;
+  strikes: number;
+  hint_count: number;
+  bloom_label: string;
+  relief_unlocked: boolean;
+}
+
 export interface ChatContext {
   loaded?: boolean;
   title?: string;
@@ -29,6 +46,7 @@ export interface ChatContext {
   tempo?: number;
   status?: 'ok' | 'degraded' | 'failed';
   summary?: string;
+  scaffolding?: Partial<ScaffoldingStateView>;
 }
 
 interface ChatState {
@@ -38,6 +56,7 @@ interface ChatState {
   tutorMode: boolean;
   activeTool: ToolStatus | null;
   context: ChatContext | null;
+  scaffolding: ScaffoldingStateView | null;
 
   addMessage: (msg: ChatMessage) => void;
   updateLastMessage: (contentChunk: string) => void;
@@ -54,6 +73,24 @@ const WELCOME: ChatMessage = {
   timestamp: new Date(),
 };
 
+function normalizeScaffolding(
+  raw: Partial<ScaffoldingStateEvent & { level_name?: string; relief_unlocked?: boolean }>
+): ScaffoldingStateView {
+  const level = Math.max(1, Math.min(4, Number(raw.level ?? 1)));
+  const strikes = Math.max(0, Math.min(3, Number(raw.strikes ?? 0)));
+  const hint_count = Number(raw.hint_count ?? strikes);
+  const bloom_label = raw.bloom_label || raw.level_name || BLOOM_LEVEL_LABELS[level] || `Level ${level}`;
+  const relief_unlocked = Boolean(raw.relief_unlocked ?? strikes >= 3);
+  return {
+    level,
+    level_name: raw.level_name || bloom_label,
+    strikes,
+    hint_count,
+    bloom_label,
+    relief_unlocked,
+  };
+}
+
 export const useChatStore = create<ChatState>((set, get) => ({
   messages: [WELCOME],
   isStreaming: false,
@@ -61,6 +98,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
   tutorMode: false,
   activeTool: null,
   context: null,
+  scaffolding: null,
 
   addMessage: (msg) => set((state) => ({ messages: [...state.messages, msg] })),
 
@@ -79,7 +117,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
 
   setTutorMode: (on) => set({ tutorMode: on }),
 
-  clearChat: () => set({ messages: [{ ...WELCOME, timestamp: new Date() }] }),
+  clearChat: () => set({ messages: [{ ...WELCOME, timestamp: new Date() }], scaffolding: null }),
 
   sendMessage: async (content: string, analysisJobId?: string) => {
     const userMsg: ChatMessage = {
@@ -101,14 +139,14 @@ export const useChatStore = create<ChatState>((set, get) => ({
 
     try {
       const token = getAuthToken();
+      const llmProvider = useAppStore.getState().llmProvider;
       const headers: Record<string, string> = {
         'Content-Type': 'application/json',
         Accept: 'text/event-stream',
       };
       if (token) headers.Authorization = `Bearer ${token}`;
 
-      // Server owns identity (JWT) + history + session. We no longer send
-      // history or a client-chosen user_id.
+      // Server owns identity (JWT) + history + session. Forward llm_provider preference.
       const response = await fetch(`${API_V1}/chat/stream`, {
         method: 'POST',
         headers,
@@ -117,6 +155,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
           analysis_job_id: analysisJobId ?? null,
           session_id: get().sessionId,
           tutor_mode: get().tutorMode,
+          llm_provider: llmProvider,
         }),
       });
       if (!response.ok) {
@@ -140,7 +179,22 @@ export const useChatStore = create<ChatState>((set, get) => ({
       await consumeSse<{ text: string }, { session_id?: string }>(
         response.body,
         {
-          onContext: (ctx) => set({ context: ctx as ChatContext }),
+          onContext: (rawCtx) => {
+            const ctx = rawCtx as ChatContext;
+            if (ctx?.scaffolding) {
+              const norm = normalizeScaffolding(ctx.scaffolding);
+              set({ context: { ...ctx, scaffolding: norm }, scaffolding: norm });
+            } else {
+              set({ context: ctx });
+            }
+          },
+          onScaffolding: (scaff) => {
+            const norm = normalizeScaffolding(scaff);
+            set((state) => ({
+              scaffolding: norm,
+              context: state.context ? { ...state.context, scaffolding: norm } : { scaffolding: norm },
+            }));
+          },
           onTool: (t) => {
             const toolStatus = t as ToolStatus;
             if (toolStatus.phase === 'end' || toolStatus.phase === 'error') {

@@ -11,6 +11,7 @@ from pydantic import BaseModel
 from backend.config import get_settings
 from backend.database import get_mongodb
 from backend.ratelimit import limiter
+from backend.repositories import get_user_repo
 
 router = APIRouter()
 
@@ -41,8 +42,6 @@ async def signup(request: Request, req: SignUpRequest, db=Depends(get_mongodb)) 
     ``REQUIRE_AUTH=true`` — sign-up is opt-in for users who want
     persistent libraries / preferences.
     """
-    from pymongo.errors import DuplicateKeyError
-
     from backend.auth import hash_password, issue_token
 
     if not req.username.strip() or len(req.password) < 8:
@@ -50,23 +49,21 @@ async def signup(request: Request, req: SignUpRequest, db=Depends(get_mongodb)) 
             status_code=400,
             detail="Username required and password must be at least 8 characters",
         )
-    if await db.users.find_one({"username": req.username}):
+    repo = get_user_repo(db)
+    if await repo.get_by_username(req.username):
         raise HTTPException(status_code=409, detail="Username already taken")
     user_id = str(uuid.uuid4())
-    try:
-        await db.users.insert_one(
-            {
-                "_id": user_id,
-                "username": req.username,
-                "instrument": "guitar",
-                "difficulty": "beginner",
-                "password_hash": hash_password(req.password),
-                "created_at": datetime.now(UTC),
-            }
-        )
-    except DuplicateKeyError:
-        # Lost a concurrent signup race — the unique username index is the
-        # authoritative guard (the find_one check above is not atomic).
+    created = await repo.create_user(
+        {
+            "_id": user_id,
+            "username": req.username,
+            "instrument": "guitar",
+            "difficulty": "beginner",
+            "password_hash": hash_password(req.password),
+            "created_at": datetime.now(UTC),
+        }
+    )
+    if not created:
         raise HTTPException(status_code=409, detail="Username already taken")
     try:
         token = issue_token(user_id=user_id, username=req.username)
@@ -83,7 +80,8 @@ async def login(request: Request, req: LoginRequest, db=Depends(get_mongodb)) ->
     """Verify password and return a JWT (Plan 3 A9)."""
     from backend.auth import issue_token, verify_password
 
-    user = await db.users.find_one({"username": req.username})
+    repo = get_user_repo(db)
+    user = await repo.get_by_username(req.username)
     if not user or not user.get("password_hash"):
         raise HTTPException(status_code=401, detail="Invalid credentials")
     if not verify_password(req.password, user["password_hash"]):

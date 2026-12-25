@@ -74,7 +74,9 @@ async def get_lyrics(
     )
     cached = await cache.get(cache_key)
     if cached:
-        return _json.loads(cached) | {"cached": True}
+        decoded = _json.loads(cached)
+        if isinstance(decoded, dict):
+            return dict(decoded) | {"cached": True}
     payload = await fetch_lyrics(track_name, artist_name, duration)
     # Cache hits AND misses (both are valuable). 6h TTL.
     await cache.set(cache_key, _json.dumps(payload), ttl_seconds=6 * 3600)

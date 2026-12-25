@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useMemo } from "react";
+import { AudioWaveform } from "lucide-react";
 import { useAnalysisStore } from "../../store/useAnalysisStore";
 import { usePracticeStore } from "../../store/usePracticeStore";
 import { transposeChord } from "../../lib/music";
@@ -54,7 +55,7 @@ export const CapoWhisperer: React.FC = () => {
     <div className="px-4 py-3 rounded-xl glass-panel border border-primary-container/20">
       <div className="flex items-center justify-between mb-2">
         <h4 className="font-headline text-base text-on-surface flex items-center gap-2">
-          <span className="material-symbols-outlined text-primary-container">graphic_eq</span>
+          <AudioWaveform className="w-4 h-4 text-primary-container" aria-hidden="true" />
           Capo Whisperer
         </h4>
         <button

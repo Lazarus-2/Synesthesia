@@ -2,6 +2,22 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  Activity,
+  AudioWaveform,
+  Check,
+  Clock,
+  LogOut,
+  MessageSquare,
+  PlusCircle,
+  Radio,
+  Share2,
+  Sliders,
+  Star,
+  Users,
+  X,
+} from "lucide-react";
+import { ModalDialog } from "../Layout/ModalDialog";
+import {
   JamRoomClient,
   InstrumentRole,
   PeerAwareness,
@@ -10,6 +26,7 @@ import {
   ChordOverrides,
 } from "../../lib/collaboration/jamRoom";
 import { SyncStats } from "../../lib/collaboration/clockSync";
+import { setJamSlewRate } from "../../lib/audioGraph";
 
 export interface JamRoomModalProps {
   isOpen: boolean;
@@ -18,6 +35,8 @@ export interface JamRoomModalProps {
   initialRoomId?: string;
   currentPlayhead?: number;
   onFollowPlayhead?: (time: number, rate: number, isPlaying: boolean) => void;
+  onSlewRateChange?: (slewRate: number) => void;
+  onHardSeek?: (targetSeconds: number) => void;
   onReceiveLoopRegions?: (regions: LoopRegion[]) => void;
   onReceiveChordOverrides?: (overrides: ChordOverrides) => void;
 }
@@ -54,6 +73,8 @@ export const JamRoomModal: React.FC<JamRoomModalProps> = ({
   initialRoomId,
   currentPlayhead = 0,
   onFollowPlayhead,
+  onSlewRateChange,
+  onHardSeek,
   onReceiveLoopRegions,
   onReceiveChordOverrides,
 }) => {
@@ -72,6 +93,9 @@ export const JamRoomModal: React.FC<JamRoomModalProps> = ({
   const [selectedColor, setSelectedColor] = useState(COLOR_PRESETS[0]);
   const [connectionStatus, setConnectionStatus] = useState<
     "connecting" | "connected" | "disconnected" | "reconnecting"
+  >("disconnected");
+  const [transportMode, setTransportMode] = useState<
+    "webtransport" | "websocket" | "disconnected"
   >("disconnected");
 
   // Live session state
@@ -97,10 +121,12 @@ export const JamRoomModal: React.FC<JamRoomModalProps> = ({
   const [copiedLink, setCopiedLink] = useState(false);
 
   const clientRef = useRef<JamRoomClient | null>(null);
+  const [activeClient, setActiveClient] = useState<JamRoomClient | null>(null);
 
   // Cleanup on unmount
   useEffect(() => {
     return () => {
+      setJamSlewRate(1.0);
       if (clientRef.current) {
         clientRef.current.disconnect();
         clientRef.current = null;
@@ -128,13 +154,14 @@ export const JamRoomModal: React.FC<JamRoomModalProps> = ({
         },
         {
           onConnectionChange: (status) => setConnectionStatus(status),
+          onTransportModeChange: (mode) => setTransportMode(mode),
           onStateChange: (state) => {
             setRoomState(state);
             setPeers(state.peers);
           },
           onPeersChange: (newPeers) => setPeers(newPeers),
           onSyncStatsChange: (stats) => setSyncStats(stats),
-          onPlayheadUpdate: (t, rate, isPlaying, sender) => {
+          onPlayheadUpdate: (t, rate, isPlaying) => {
             if (followHostPlayhead && onFollowPlayhead) {
               onFollowPlayhead(t, rate, isPlaying);
             }
@@ -156,13 +183,19 @@ export const JamRoomModal: React.FC<JamRoomModalProps> = ({
       );
 
       clientRef.current = client;
+      setActiveClient(client);
       setActiveRoomId(trimmed);
-      client.connect();
+      void client.connect().then(() => {
+        if (songId && client.getState().isHost && !client.getState().config.songId) {
+          client.updateRoomConfig({ songId });
+        }
+      });
     },
     [
       userName,
       selectedRole,
       selectedColor,
+      songId,
       followHostPlayhead,
       shareLoops,
       shareReharms,
@@ -180,16 +213,20 @@ export const JamRoomModal: React.FC<JamRoomModalProps> = ({
 
   // Leave active room
   const handleLeaveRoom = useCallback(() => {
+    setJamSlewRate(1.0);
+    onSlewRateChange?.(1.0);
     if (clientRef.current) {
       clientRef.current.disconnect();
       clientRef.current = null;
     }
+    setActiveClient(null);
     setActiveRoomId(null);
     setRoomState(null);
     setPeers([]);
     setConnectionStatus("disconnected");
+    setTransportMode("disconnected");
     setChatMessages([]);
-  }, []);
+  }, [onSlewRateChange]);
 
   // Copy room link to clipboard
   const handleCopyInvite = useCallback(() => {
@@ -224,47 +261,96 @@ export const JamRoomModal: React.FC<JamRoomModalProps> = ({
     return () => clearInterval(interval);
   }, [activeRoomId, broadcastPlayhead, currentPlayhead]);
 
-  // Calculate live slewing metrics
+  // Compute live slewing metrics via activeClient.computeSlewRate(currentPlayhead)
+  const slewInfo = useMemo(() => {
+    if (
+      !activeRoomId ||
+      !followHostPlayhead ||
+      !roomState?.config.isPlaying ||
+      !activeClient
+    ) {
+      return { slewRate: 1.0, driftSeconds: 0, mustSeek: false };
+    }
+    return activeClient.computeSlewRate(currentPlayhead);
+  }, [activeRoomId, activeClient, followHostPlayhead, roomState, currentPlayhead]);
+
+  // Feed computed micro-slew rate directly into AudioEngine / SignalsmithStretch
+  useEffect(() => {
+    if (
+      !activeRoomId ||
+      !followHostPlayhead ||
+      !roomState?.config.isPlaying
+    ) {
+      setJamSlewRate(1.0);
+      onSlewRateChange?.(1.0);
+      return;
+    }
+
+    setJamSlewRate(slewInfo.slewRate);
+    onSlewRateChange?.(slewInfo.slewRate);
+
+    if (slewInfo.mustSeek) {
+      const targetPlayhead = Math.max(0, currentPlayhead + slewInfo.driftSeconds);
+      onHardSeek?.(targetPlayhead);
+      onFollowPlayhead?.(
+        targetPlayhead,
+        roomState.config.masterPlaybackRate,
+        roomState.config.isPlaying
+      );
+    }
+  }, [
+    activeRoomId,
+    followHostPlayhead,
+    roomState,
+    slewInfo,
+    currentPlayhead,
+    onSlewRateChange,
+    onHardSeek,
+    onFollowPlayhead,
+  ]);
+
   const slewRateMetrics = useMemo(() => {
-    if (!roomState || !roomState.config.isPlaying || !activeRoomId) {
+    const rate = slewInfo.slewRate;
+    const driftMs = Math.round(slewInfo.driftSeconds * 1000);
+    if (!activeRoomId || !roomState?.config.isPlaying) {
       return { rate: 1.0, driftMs: 0, statusLabel: "In Sync" };
     }
-    const currentSync = syncStats.offsetMs;
-    const driftMs = Math.round(currentSync);
-    const absDrift = Math.abs(driftMs);
-
-    let statusLabel = "In Sync (< 5ms)";
-    let rate = 1.0;
-    if (absDrift > 5) {
-      const correction = (driftMs / 1000) * 0.05;
-      rate = 1.0 + Math.min(0.005, Math.max(-0.005, correction));
-      statusLabel = `Micro-Slewing (${rate > 1.0 ? "+" : ""}${((rate - 1.0) * 100).toFixed(2)}%)`;
+    if (slewInfo.mustSeek) {
+      return { rate: 1.0, driftMs, statusLabel: "Hard Seek (>1.5s drift)" };
     }
-    return { rate, driftMs, statusLabel };
-  }, [roomState, syncStats.offsetMs, activeRoomId]);
+    if (Math.abs(driftMs) <= 5) {
+      return { rate: 1.0, driftMs, statusLabel: "In Sync (< 5ms)" };
+    }
+    const pct = ((rate - 1.0) * 100).toFixed(2);
+    return {
+      rate,
+      driftMs,
+      statusLabel: `Micro-Slewing (${rate > 1.0 ? "+" : ""}${pct}%)`,
+    };
+  }, [slewInfo, activeRoomId, roomState]);
 
   if (!isOpen) return null;
 
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="jam-modal-title"
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-md animate-fade-in"
+    <ModalDialog
+      isOpen={isOpen}
+      onClose={onClose}
+      ariaLabelledBy="jam-modal-title"
     >
       <div className="relative w-full max-w-4xl max-h-[90vh] flex flex-col rounded-2xl glass-panel bg-surface-container/95 border border-white/10 shadow-2xl overflow-hidden text-on-surface">
         {/* Header */}
         <div className="flex items-center justify-between px-6 py-4 border-b border-white/10 bg-surface-container-high/60">
           <div className="flex items-center gap-3">
             <div className="w-10 h-10 rounded-xl bg-primary/20 border border-primary/30 flex items-center justify-center text-primary">
-              <span aria-hidden="true" className="material-symbols-outlined text-2xl">sensors</span>
+              <Radio className="w-5 h-5" aria-hidden="true" />
             </div>
             <div>
               <h2 id="jam-modal-title" className="text-xl font-bold font-headline text-primary">
                 Collaborative Jam Room
               </h2>
               <p className="text-xs text-on-surface/60">
-                Sub-10ms NTP Audio Clock Sync • 20Hz Playhead • WebTransport & Yjs
+                Sub-10ms NTP Audio Clock Sync • 20Hz Playhead •{" "}
+                {transportMode === "webtransport" ? "WebTransport QUIC + Yjs" : "WebSocket + Yjs CRDT"}
               </p>
             </div>
           </div>
@@ -285,11 +371,12 @@ export const JamRoomModal: React.FC<JamRoomModalProps> = ({
             </div>
 
             <button
+              type="button"
               onClick={onClose}
               className="p-2 rounded-full hover:bg-white/10 text-on-surface/70 hover:text-white transition"
               aria-label="Close Modal"
             >
-              <span aria-hidden="true" className="material-symbols-outlined text-xl">close</span>
+              <X className="w-5 h-5" aria-hidden="true" />
             </button>
           </div>
         </div>
@@ -371,7 +458,7 @@ export const JamRoomModal: React.FC<JamRoomModalProps> = ({
                     onClick={handleCreateRoom}
                     className="w-full py-2.5 px-4 rounded-xl primary-gradient text-on-primary font-bold text-sm shadow-lg hover:brightness-110 transition flex items-center justify-center gap-2 mb-4"
                   >
-                    <span aria-hidden="true" className="material-symbols-outlined text-lg">add_circle</span>
+                    <PlusCircle className="w-4 h-4" aria-hidden="true" />
                     Create New Jam Room
                   </button>
 
@@ -412,14 +499,16 @@ export const JamRoomModal: React.FC<JamRoomModalProps> = ({
                     onClick={handleCopyInvite}
                     className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg glass-panel hover:bg-white/10 text-xs font-medium text-on-surface/90 transition border border-white/10"
                   >
-                    <span aria-hidden="true" className="material-symbols-outlined text-base">
-                      {copiedLink ? "check" : "share"}
-                    </span>
+                    {copiedLink ? (
+                      <Check className="w-4 h-4" aria-hidden="true" />
+                    ) : (
+                      <Share2 className="w-4 h-4" aria-hidden="true" />
+                    )}
                     {copiedLink ? "Copied!" : "Invite Link"}
                   </button>
                   {roomState?.isHost && (
                     <span className="px-2.5 py-1 rounded-full bg-primary/20 text-primary border border-primary/30 text-xs font-semibold flex items-center gap-1">
-                      <span aria-hidden="true" className="material-symbols-outlined text-sm">stars</span>
+                      <Star className="w-3.5 h-3.5 fill-current" aria-hidden="true" />
                       Host
                     </span>
                   )}
@@ -430,7 +519,7 @@ export const JamRoomModal: React.FC<JamRoomModalProps> = ({
                     onClick={handleLeaveRoom}
                     className="px-3 py-1.5 rounded-lg bg-red-500/20 hover:bg-red-500/30 border border-red-500/30 text-red-300 text-xs font-semibold transition flex items-center gap-1.5"
                   >
-                    <span aria-hidden="true" className="material-symbols-outlined text-base">logout</span>
+                    <LogOut className="w-4 h-4" aria-hidden="true" />
                     Leave Room
                   </button>
                 </div>
@@ -442,9 +531,7 @@ export const JamRoomModal: React.FC<JamRoomModalProps> = ({
                 <div className="p-4 rounded-xl glass-panel border border-white/10 bg-surface-container-low/40">
                   <div className="flex items-center justify-between text-xs text-on-surface/60 mb-1">
                     <span>Round-Trip Latency (RTT)</span>
-                    <span aria-hidden="true" className="material-symbols-outlined text-base text-primary/70">
-                      network_check
-                    </span>
+                    <Activity className="w-4 h-4 text-primary/70" aria-hidden="true" />
                   </div>
                   <div className="text-2xl font-bold font-mono text-white">
                     {syncStats.rttMs.toFixed(1)}{" "}
@@ -459,9 +546,7 @@ export const JamRoomModal: React.FC<JamRoomModalProps> = ({
                 <div className="p-4 rounded-xl glass-panel border border-white/10 bg-surface-container-low/40">
                   <div className="flex items-center justify-between text-xs text-on-surface/60 mb-1">
                     <span>Clock Offset (Δt)</span>
-                    <span aria-hidden="true" className="material-symbols-outlined text-base text-secondary">
-                      schedule
-                    </span>
+                    <Clock className="w-4 h-4 text-secondary" aria-hidden="true" />
                   </div>
                   <div className="text-2xl font-bold font-mono text-secondary">
                     {syncStats.offsetMs >= 0 ? "+" : ""}
@@ -477,9 +562,7 @@ export const JamRoomModal: React.FC<JamRoomModalProps> = ({
                 <div className="p-4 rounded-xl glass-panel border border-white/10 bg-surface-container-low/40">
                   <div className="flex items-center justify-between text-xs text-on-surface/60 mb-1">
                     <span>AudioWorklet Slew</span>
-                    <span aria-hidden="true" className="material-symbols-outlined text-base text-emerald-400">
-                      graphic_eq
-                    </span>
+                    <AudioWaveform className="w-4 h-4 text-emerald-400" aria-hidden="true" />
                   </div>
                   <div className="text-2xl font-bold font-mono text-emerald-300">
                     {slewRateMetrics.rate.toFixed(4)}x
@@ -495,7 +578,7 @@ export const JamRoomModal: React.FC<JamRoomModalProps> = ({
               <div className="p-4 rounded-xl glass-panel border border-white/10 bg-surface-container-low/30 space-y-3">
                 <div className="flex items-center justify-between">
                   <h3 className="text-sm font-bold text-primary flex items-center gap-2">
-                    <span aria-hidden="true" className="material-symbols-outlined text-lg">groups</span>
+                    <Users className="w-4 h-4" aria-hidden="true" />
                     Band Members ({peers.length})
                   </h3>
                   <span className="text-xs text-on-surface/50">
@@ -520,9 +603,7 @@ export const JamRoomModal: React.FC<JamRoomModalProps> = ({
                           <div className="text-sm font-semibold flex items-center gap-1.5">
                             <span>{peer.user_name}</span>
                             {peer.is_host && (
-                              <span aria-hidden="true" className="text-amber-400 text-xs material-symbols-outlined">
-                                star
-                              </span>
+                              <Star className="w-3 h-3 text-amber-400 fill-current" aria-hidden="true" />
                             )}
                           </div>
                           <span className="text-xs text-on-surface/60">{peer.role}</span>
@@ -545,7 +626,7 @@ export const JamRoomModal: React.FC<JamRoomModalProps> = ({
               {/* Synchronized Jam Controls */}
               <div className="p-4 rounded-xl glass-panel border border-white/10 bg-surface-container-low/30 space-y-4">
                 <h3 className="text-sm font-bold text-primary flex items-center gap-2">
-                  <span aria-hidden="true" className="material-symbols-outlined text-lg">tune</span>
+                  <Sliders className="w-4 h-4" aria-hidden="true" />
                   Collaboration Toggles
                 </h3>
 
@@ -615,7 +696,7 @@ export const JamRoomModal: React.FC<JamRoomModalProps> = ({
               {/* Rehearsal Cues & Chat */}
               <div className="p-4 rounded-xl glass-panel border border-white/10 bg-surface-container-low/30 space-y-3">
                 <h3 className="text-sm font-bold text-primary flex items-center gap-2">
-                  <span aria-hidden="true" className="material-symbols-outlined text-lg">chat</span>
+                  <MessageSquare className="w-4 h-4" aria-hidden="true" />
                   Rehearsal Cues &amp; Chat
                 </h3>
 
@@ -662,7 +743,7 @@ export const JamRoomModal: React.FC<JamRoomModalProps> = ({
           )}
         </div>
       </div>
-    </div>
+    </ModalDialog>
   );
 };
 

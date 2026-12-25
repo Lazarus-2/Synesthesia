@@ -401,7 +401,7 @@ export function setupBrowserMocks(options: MockHarnessOptions = {}) {
       }
       return createMockFileHandle(name);
     }),
-    getDirectoryHandle: vi.fn().mockImplementation(async (name: string) => mockDirHandle),
+    getDirectoryHandle: vi.fn().mockImplementation(async (_name: string) => mockDirHandle),
     removeEntry: vi.fn().mockImplementation(async (name: string) => {
       const existing = mockVirtualFiles.get(name);
       if (!existing) {
@@ -456,7 +456,7 @@ export function setupBrowserMocks(options: MockHarnessOptions = {}) {
       this.closed = new Promise(() => {});
       this.datagrams = {
         readable: new ReadableStream({
-          start(controller) {},
+          start(_controller) {},
         }),
         writable: new WritableStream({
           write: (chunk) => this.datagramWrite(chunk),

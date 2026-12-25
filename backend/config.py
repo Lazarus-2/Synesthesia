@@ -7,12 +7,13 @@ Vault refs:
 
 from __future__ import annotations
 
+import json
 from functools import lru_cache
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import Field, field_validator, model_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 # Providers that require an API key. Local providers (ollama, unaware) run locally and don't.
 _PROVIDERS_REQUIRING_KEY = frozenset({"openai", "anthropic", "gemini", "groq", "openrouter"})
@@ -46,7 +47,7 @@ class Settings(BaseSettings):
     openrouter_api_key: str = ""
 
     # --- LLM Config ---
-    llm_provider: str = "ollama"  # ollama | unaware | openai | anthropic | gemini | groq | openrouter
+    llm_provider: str = "ollama"  # ollama | local | unaware | openai | anthropic | gemini | groq | openrouter
     llm_base_url: str = ""  # Manual override of LLM base URL (e.g. "http://127.0.0.1:8001/v1")
     auto_detect_local_llm: bool = True  # Auto-probe local endpoints when provider is unaware/local
     model_name: str = ""  # Empty = use provider default (see llm_factory.py)
@@ -73,10 +74,12 @@ class Settings(BaseSettings):
     database_backend: Literal["mongodb", "sqlite"] = "mongodb"
     sqlite_db_path: str = "synesthesia.db"
     duckdb_path: str = ":memory:"
+    redis_enabled: bool = True
     redis_url: str = "redis://localhost:6379/0"
     database_url: str = "sqlite:///./storage/synesthesia.db"
     mongo_uri: str = "mongodb://localhost:27017"
     mongo_db_name: str = "synesthesia"
+    orchestrator_mode: Literal["auto", "taskiq", "local"] = "auto"
 
     # --- Storage ---
     audio_upload_dir: Path = Path("./storage/uploads")
@@ -98,9 +101,11 @@ class Settings(BaseSettings):
     collection_rate_limit: str = "60/minute"  # collections/setlists CRUD
     theory_rate_limit: str = "60/minute"  # stateless /theory/* deterministic endpoints
     enable_stems: bool = True
-    # Security headers. When non-empty, sent as the Content-Security-Policy
-    # header on every response; default off so the SPA isn't broken.
+    # Security headers & routing / proxy hardening (REC-ARCH-04, REC-OPS-01, DEC-06).
     content_security_policy: str = ""
+    allow_legacy_root_routes: bool = True
+    trusted_proxy_cidrs: Annotated[list[str], NoDecode] = Field(default_factory=list)
+    enable_webtransport: bool = False
     # Phase 6 G5 — storage lifecycle. Reaper deletes upload/stem files older
     # than this (matches the 90-day Mongo TTL). max_disk_usage_gb=0 disables
     # the POST /analyze disk guard.
@@ -111,9 +116,8 @@ class Settings(BaseSettings):
     # --- CORS ---
     # Comma-separated origins, e.g. "https://app.example.com,https://staging.example.com".
     # Defaults are dev-only; production must override via ALLOWED_ORIGINS env var.
-    allowed_origins: list[str] = Field(
+    allowed_origins: Annotated[list[str], NoDecode] = Field(
         default_factory=lambda: [
-            "http://localhost:3001",
             "http://localhost:3001",
             "http://127.0.0.1:3001",
         ]
@@ -159,17 +163,22 @@ class Settings(BaseSettings):
     key_confidence_low_threshold: float = 0.4
     tempo_confidence_low_threshold: float = 0.4
 
-    @field_validator("allowed_origins", mode="before")
+    @field_validator("allowed_origins", "trusted_proxy_cidrs", mode="before")
     @classmethod
     def _split_origins_csv(cls, v):
         """Accept either a JSON list or a comma-separated string from env."""
         if isinstance(v, str):
             stripped = v.strip()
+            if not stripped:
+                return []
             if stripped.startswith("["):
-                return v  # let Pydantic parse JSON
+                parsed = json.loads(stripped)
+                if not isinstance(parsed, list):
+                    raise ValueError("Expected a JSON list")
+                return [str(s).strip().rstrip("/") for s in parsed if str(s).strip()]
             return [s.strip().rstrip("/") for s in stripped.split(",") if s.strip()]
         if isinstance(v, list):
-            return [str(s).rstrip("/") for s in v]
+            return [str(s).strip().rstrip("/") for s in v if str(s).strip()]
         return v
 
     @model_validator(mode="after")

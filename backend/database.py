@@ -103,15 +103,37 @@ async def close_mongodb() -> None:
     _db = None
 
 
-def get_mongodb() -> AsyncIOMotorDatabase:
-    """FastAPI dependency that returns the initialized database.
+def get_mongodb() -> AsyncIOMotorDatabase | None:
+    """FastAPI dependency that returns the initialized database (or None in SQLite mode).
 
-    Raises RuntimeError if called before :func:`init_mongodb` has been awaited
-    (i.e. outside the FastAPI lifespan).
+    Raises RuntimeError in MongoDB mode if called before :func:`init_mongodb`.
     """
+    settings = get_settings()
+    if settings.database_backend == "sqlite":
+        return None
     if _db is None:
         raise RuntimeError("MongoDB not initialized. Did the FastAPI lifespan hook run?")
     return _db
+
+
+async def init_db() -> None:
+    """Initialize the configured database backend (MongoDB or SQLite WAL)."""
+    settings = get_settings()
+    if settings.database_backend == "sqlite":
+        from backend.repositories.sqlite import init_sqlite_db
+
+        await init_sqlite_db(settings.sqlite_db_path)
+        logger.info("Initialized SQLite WAL backend at %s", settings.sqlite_db_path)
+        return
+    await init_mongodb()
+
+
+async def close_db() -> None:
+    """Close the configured database backend."""
+    settings = get_settings()
+    if settings.database_backend == "sqlite":
+        return
+    await close_mongodb()
 
 
 # --- Legacy Compatibility Stubs (kept; other modules may still import these) ---

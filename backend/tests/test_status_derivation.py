@@ -75,10 +75,13 @@ class TestDeriveStatus:
         """After a clean extraction that yields zero chords, features_node must
         append NO_CHORDS_MESSAGE to errors so tasks.py can surface it instead
         of the bare 'Analysis failed' string."""
-        from backend.graph.nodes import features_node
-
         # Stub all four ML calls: key/tempo succeed, beats succeed, but
         # chord detection returns [] (speech/silence/non-harmonic audio).
+        import asyncio
+        import inspect
+
+        from backend.graph.nodes import features_node
+
         with (
             patch(
                 "backend.ml.key_estimation.estimate_key_and_tempo",
@@ -88,7 +91,8 @@ class TestDeriveStatus:
             patch("backend.ml.chord_detection.detect_chords", return_value=[]),
             patch("backend.ml.structure_detection.detect_sections", return_value=[]),
         ):
-            result = features_node({"audio_path": "/fake/audio.mp3", "retries": 0})
+            res = features_node({"audio_path": "/fake/audio.mp3", "retries": 0})
+            result = asyncio.run(res) if inspect.isawaitable(res) else res
 
         assert result.get("feature_error") is None, "no-chords must NOT set feature_error"
         assert result.get("chords") == []
@@ -101,6 +105,9 @@ class TestDeriveStatus:
         """Verify that '; '.join(errors) is non-empty when no chords are
         detected, so tasks.py shows the user an actionable reason rather than
         the bare fallback string 'Analysis failed'."""
+        import asyncio
+        import inspect
+
         from backend.graph.nodes import features_node
 
         with (
@@ -112,7 +119,8 @@ class TestDeriveStatus:
             patch("backend.ml.chord_detection.detect_chords", return_value=[]),
             patch("backend.ml.structure_detection.detect_sections", return_value=[]),
         ):
-            result = features_node({"audio_path": "/fake/audio.mp3", "retries": 0})
+            res = features_node({"audio_path": "/fake/audio.mp3", "retries": 0})
+            result = asyncio.run(res) if inspect.isawaitable(res) else res
 
         errors = result.get("errors", [])
         assert "; ".join(errors), "errors must be non-empty so tasks.py can surface a reason"

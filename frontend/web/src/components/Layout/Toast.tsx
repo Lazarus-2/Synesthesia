@@ -1,25 +1,29 @@
 "use client";
 
 import React, { useEffect } from "react";
+import { AlertCircle, CheckCircle2, Info, X } from "lucide-react";
 import { useToastStore, ToastItem } from "../../store/useToastStore";
 
-const LEVEL_STYLE: Record<ToastItem["level"], { border: string; bg: string; icon: string; iconColor: string }> = {
+const LEVEL_STYLE: Record<
+  ToastItem["level"],
+  { border: string; bg: string; Icon: React.ComponentType<{ className?: string }>; iconColor: string }
+> = {
   error: {
     border: "border-error/40",
     bg: "bg-error/10",
-    icon: "error",
+    Icon: AlertCircle,
     iconColor: "text-error",
   },
   info: {
     border: "border-primary-container/30",
     bg: "bg-primary-container/10",
-    icon: "info",
+    Icon: Info,
     iconColor: "text-primary-container",
   },
   success: {
     border: "border-secondary-container/30",
     bg: "bg-secondary-container/10",
-    icon: "check_circle",
+    Icon: CheckCircle2,
     iconColor: "text-on-secondary-container",
   },
 };
@@ -68,12 +72,7 @@ const ToastEntry: React.FC<EntryProps> = ({ toast, onDismiss }) => {
       role={toast.level === "error" ? "alert" : "status"}
     >
       <div className="flex items-start gap-3">
-        <span
-          className={`material-symbols-outlined text-xl ${style.iconColor} flex-shrink-0 mt-0.5`}
-          style={{ fontVariationSettings: "'FILL' 1" }}
-        >
-          {style.icon}
-        </span>
+        <style.Icon className={`w-5 h-5 ${style.iconColor} flex-shrink-0 mt-0.5`} aria-hidden="true" />
         <div className="flex-grow min-w-0">
           <p className="text-sm font-medium text-on-surface break-words">{toast.message}</p>
           {toast.detail && (
@@ -87,7 +86,7 @@ const ToastEntry: React.FC<EntryProps> = ({ toast, onDismiss }) => {
           aria-label="Dismiss notification"
           className="text-on-surface-variant hover:text-on-surface shrink-0"
         >
-          <span className="material-symbols-outlined text-sm">close</span>
+          <X className="w-4 h-4" aria-hidden="true" />
         </button>
       </div>
     </div>

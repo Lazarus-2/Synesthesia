@@ -154,7 +154,11 @@ class TestFeaturesNodeConfidenceThreading:
             "backend.ml.chord_detection.detect_chords", lambda _p, beats=None: chords
         )
         monkeypatch.setattr("backend.ml.structure_detection.detect_sections", lambda _p: [])
-        return nodes.features_node({"audio_path": "song.mp3", "retries": 0})
+        import asyncio
+        import inspect
+
+        res = nodes.features_node({"audio_path": "song.mp3", "retries": 0})
+        return asyncio.run(res) if inspect.isawaitable(res) else res
 
     def test_confidences_and_unified_tempo_in_state(self, monkeypatch):
         out = self._run(monkeypatch, ["C", "F", "G", "C"])

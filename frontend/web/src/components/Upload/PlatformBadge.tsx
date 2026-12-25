@@ -1,6 +1,7 @@
 "use client";
 
 import React from "react";
+import { AudioWaveform, Disc3, HelpCircle, PlayCircle } from "lucide-react";
 
 /** Detect the music platform from a pasted URL.
  *
@@ -32,20 +33,24 @@ export function classifyUrl(input: string): Platform {
   }
 }
 
-const _LABELS: Record<Platform, { label: string; icon: string; tint: string }> = {
-  youtube:       { label: "YouTube",       icon: "smart_display",  tint: "text-red-400 border-red-400/40 bg-red-400/10" },
-  youtube_music: { label: "YouTube Music", icon: "library_music",  tint: "text-red-300 border-red-300/40 bg-red-300/10" },
-  spotify:       { label: "Spotify",       icon: "graphic_eq",     tint: "text-green-400 border-green-400/40 bg-green-400/10" },
-  unknown:       { label: "Unknown",       icon: "help",           tint: "text-on-surface-variant border-outline/30 bg-surface-container-high" },
+const _LABELS: Record<
+  Platform,
+  { label: string; Icon: React.ComponentType<{ className?: string }>; tint: string }
+> = {
+  youtube:       { label: "YouTube",       Icon: PlayCircle,    tint: "text-red-400 border-red-400/40 bg-red-400/10" },
+  youtube_music: { label: "YouTube Music", Icon: Disc3,         tint: "text-red-300 border-red-300/40 bg-red-300/10" },
+  spotify:       { label: "Spotify",       Icon: AudioWaveform, tint: "text-green-400 border-green-400/40 bg-green-400/10" },
+  unknown:       { label: "Unknown",       Icon: HelpCircle,    tint: "text-on-surface-variant border-outline/30 bg-surface-container-high" },
 };
 
 export const PlatformBadge: React.FC<{ platform: Platform }> = ({ platform }) => {
   const cfg = _LABELS[platform];
+  const Icon = cfg.Icon;
   return (
     <span
       className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-[10px] font-semibold uppercase tracking-wider border ${cfg.tint}`}
     >
-      <span className="material-symbols-outlined text-[14px]">{cfg.icon}</span>
+      <Icon className="w-3.5 h-3.5" aria-hidden="true" />
       {cfg.label}
     </span>
   );

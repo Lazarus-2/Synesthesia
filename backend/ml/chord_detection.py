@@ -15,10 +15,14 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from backend.config import MAX_AUDIO_DURATION_S
 from backend.schemas import ChordEvent
 from backend.tools.music_constants import NOTES
+
+if TYPE_CHECKING:
+    import numpy as np
 
 logger = logging.getLogger(__name__)
 
@@ -198,7 +202,7 @@ def _smooth_frames(
         for c in neighbor_chords:
             counts[c] = counts.get(c, 0) + 1
         # max() keeps the first-seen key on count ties (insertion order).
-        most_common = max(counts, key=counts.get)
+        most_common = max(counts, key=lambda k: counts[k])
         matching = [s for c, s in neighbors if c == most_common]
         smoothed.append((most_common, sum(matching) / len(matching)))
     return smoothed
@@ -248,22 +252,49 @@ def _segments_to_events(
 
 
 def detect_chords(
-    audio_path: str | Path, beats: list[float] | None = None
+    audio_path: str | Path | None = None,
+    beats: list[float] | None = None,
+    y: np.ndarray | None = None,
+    sr: int | None = None,
 ) -> list[ChordEvent]:
     """Return the song's ChordEvents.
 
     Routes through BtcOnnxEngine (BTC 170-class chord recognition with DirectML/CUDA/CPU priority)
     as primary. Falls back to existing Librosa chromagram / template detection if the BTC ONNX model
-    is unavailable or fails.
+    is unavailable or fails. Accepts either ``audio_path`` or preloaded ``(y, sr)`` audio arrays.
     """
+    preloaded_y: np.ndarray | None = None
+    preloaded_sr: int = 22050
+    if y is not None:
+        import librosa
+        import numpy as np
+
+        arr = np.asarray(y, dtype=np.float32)
+        if arr.ndim > 1:
+            arr = librosa.to_mono(arr)
+        in_sr = int(sr or 22050)
+        if in_sr != 22050 and arr.size > 0:
+            arr = librosa.resample(arr, orig_sr=in_sr, target_sr=22050)
+        preloaded_y = arr
+        preloaded_sr = 22050
+    elif audio_path is None:
+        return []
+
+    if preloaded_y is not None:
+        audio_input: str | Path | np.ndarray = preloaded_y
+    elif audio_path is not None:
+        audio_input = audio_path
+    else:
+        return []
+
     # Primary: BtcOnnxEngine
     try:
         from backend.ml.btc_onnx import BtcOnnxEngine
 
         btc_engine = BtcOnnxEngine()
         if btc_engine.is_available():
-            logger.info("Running BtcOnnxEngine on %s (providers=%s)", audio_path, btc_engine.providers)
-            segments = btc_engine.predict_chords(audio_path, beats=beats)
+            logger.info("Running BtcOnnxEngine on %s (providers=%s)", audio_path or "<ndarray>", btc_engine.providers)
+            segments = btc_engine.predict_chords(audio_input, sr=preloaded_sr, beats=beats)
             if segments:
                 return [s.to_chord_event() for s in segments]
     except Exception as btc_err:
@@ -277,13 +308,19 @@ def detect_chords(
         import librosa
 
         hop_length = 512
-        y, sr = librosa.load(str(audio_path), sr=22050, duration=MAX_AUDIO_DURATION_S)
-        y_harmonic, _ = librosa.effects.hpss(y)
-        chroma = librosa.feature.chroma_cqt(y=y_harmonic, sr=sr, hop_length=hop_length)
+        if preloaded_y is not None:
+            y_arr, sr_val = preloaded_y, preloaded_sr
+        else:
+            y_arr, sr_raw = librosa.load(str(audio_path), sr=22050, duration=MAX_AUDIO_DURATION_S)
+            sr_val = int(sr_raw)
+        if y_arr.size == 0:
+            return []
+        y_harmonic, _ = librosa.effects.hpss(y_arr)
+        chroma = librosa.feature.chroma_cqt(y=y_harmonic, sr=sr_val, hop_length=hop_length)
         rms = librosa.feature.rms(y=y_harmonic, hop_length=hop_length)[0]
 
         num_frames = chroma.shape[1]
-        time_per_frame = hop_length / sr
+        time_per_frame = hop_length / sr_val
         duration = num_frames * time_per_frame
 
         if beats and _beats_are_sane(beats, duration):
@@ -311,8 +348,8 @@ def detect_chords(
         from backend.ml.btc_onnx import BtcOnnxEngine
 
         fallback_engine = BtcOnnxEngine()
-        logger.info("Running BTC rule-based CQT engine on %s", audio_path)
-        segments = fallback_engine.predict_chords(audio_path, beats=beats)
+        logger.info("Running BTC rule-based CQT engine on %s", audio_path or "<ndarray>")
+        segments = fallback_engine.predict_chords(audio_input, sr=preloaded_sr, beats=beats)
         return [s.to_chord_event() for s in segments]
     except Exception as fb_err:
         logger.error("All chord detection engines failed for %s: %s", audio_path, fb_err, exc_info=True)

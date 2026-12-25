@@ -1,21 +1,13 @@
-"""Taskiq broker for background analysis jobs.
+"""Taskiq brokers for partitioned background jobs (DEC-05).
 
-Middlewares
------------
-- :class:`SimpleRetryMiddleware` re-enqueues failed tasks (opt-in per task
-  via the ``retry_on_error`` label; max attempts per task via ``max_retries``).
-
-Lifecycle
----------
-- ``WORKER_STARTUP`` (commented out for now): would be the place to eagerly
-  warm the LangGraph compile cost. Skipped because the lazy ``get_graph()``
-  inside the task already pays the cost on the first invocation and the
-  difference is tens of ms, not seconds.
-- ``WORKER_SHUTDOWN`` logs a clear "shutting down" line so operators can see
-  it in container logs. Full in-flight job tracking (mark interrupted on
-  SIGTERM) is deferred — would need an "active jobs" registry tied to task
-  middleware. Defended at the deploy layer via docker-compose
-  ``stop_grace_period`` so Taskiq can finish active jobs cleanly.
+Queues
+------
+- ``ml_broker`` (queue ``audio-ml``, also aliased as ``broker``):
+  Heavy ML inference tasks (Demucs stem separation, BTC chords, Basic Pitch).
+  Run with bounded concurrency (1-2 workers/tasks) to prevent OOM/CPU thrashing.
+- ``general_broker`` (queue ``general``):
+  Lightweight I/O, maintenance, and metadata tasks (e.g., disk reaping).
+  Run with higher concurrency (e.g., 16).
 """
 
 from __future__ import annotations
@@ -32,22 +24,32 @@ logger = logging.getLogger(__name__)
 
 redis_url = os.getenv("REDIS_URL", "redis://localhost:6379/0")
 
-result_backend = RedisAsyncResultBackend(redis_url=redis_url)
+result_backend: RedisAsyncResultBackend = RedisAsyncResultBackend(redis_url=redis_url)
 
-broker = (
-    ListQueueBroker(url=redis_url)
+ml_broker = (
+    ListQueueBroker(url=redis_url, queue_name="audio-ml")
     .with_result_backend(result_backend)
     .with_middlewares(
         CancellationMiddleware(),
-        # default_retry_count=3 means a task that opts in with
-        # ``retry_on_error=True`` will be re-tried up to 3 times by default;
-        # individual tasks can override via the ``max_retries`` label.
         SimpleRetryMiddleware(default_retry_count=3),
     )
 )
 
+general_broker = (
+    ListQueueBroker(url=redis_url, queue_name="general")
+    .with_result_backend(result_backend)
+    .with_middlewares(
+        CancellationMiddleware(),
+        SimpleRetryMiddleware(default_retry_count=3),
+    )
+)
 
-@broker.on_event(TaskiqEvents.WORKER_STARTUP)
+# Backwards-compatible canonical alias for `backend.worker:broker`.
+broker = ml_broker
+
+
+@ml_broker.on_event(TaskiqEvents.WORKER_STARTUP)
+@general_broker.on_event(TaskiqEvents.WORKER_STARTUP)
 async def _on_worker_startup(state: TaskiqState) -> None:
     from backend.observability.logging_config import configure_logging
     from backend.observability.tracing import configure_tracing
@@ -57,6 +59,7 @@ async def _on_worker_startup(state: TaskiqState) -> None:
     logger.info("Taskiq worker started")
 
 
-@broker.on_event(TaskiqEvents.WORKER_SHUTDOWN)
+@ml_broker.on_event(TaskiqEvents.WORKER_SHUTDOWN)
+@general_broker.on_event(TaskiqEvents.WORKER_SHUTDOWN)
 async def _on_worker_shutdown(state: TaskiqState) -> None:
     logger.info("Taskiq worker shutdown event received; finishing in-flight jobs")

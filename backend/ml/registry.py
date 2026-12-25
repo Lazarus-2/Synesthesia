@@ -10,10 +10,10 @@ load cost; subsequent calls reuse the cached object.
 
 Currently registered builders
 -----------------------------
-- ``"demucs"``      -> ``demucs.api.Separator(model="htdemucs_ft")``
-- ``"basic_pitch"`` -> ``basic_pitch.ICASSP_2022_MODEL_PATH`` (the model
-  itself is loaded lazily inside ``predict_and_save``, so we cache the
-  *path* here for symmetry).
+- ``"demucs"``      -> ``demucs.pretrained.get_model("htdemucs")``
+- ``"basic_pitch"`` -> ``BasicPitchOnnxEngine.model_path`` (native Python 3.12
+  ONNX Runtime model path; legacy Python 3.11 ``basic_pitch`` subprocess shim
+  has been removed).
 
 Add a new model by registering a builder via :func:`register`. Builders
 must be thread-safe to call concurrently — the registry serializes only
@@ -82,14 +82,9 @@ def _build_demucs():
 
 
 def _build_basic_pitch_path():
-    try:
-        from basic_pitch import ICASSP_2022_MODEL_PATH
+    from backend.ml.basic_pitch_onnx import get_basic_pitch_engine
 
-        return ICASSP_2022_MODEL_PATH
-    except (ImportError, ModuleNotFoundError):
-        from backend.ml.basic_pitch_onnx import get_basic_pitch_engine
-
-        return get_basic_pitch_engine().model_path
+    return get_basic_pitch_engine().model_path
 
 
 register("demucs", _build_demucs)

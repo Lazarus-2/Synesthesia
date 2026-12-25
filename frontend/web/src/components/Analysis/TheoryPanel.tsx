@@ -1,6 +1,7 @@
 "use client";
 
 import React from "react";
+import { Lightbulb, ListMusic, Music } from "lucide-react";
 import { useAnalysisStore } from "../../store/useAnalysisStore";
 import { SimilarSongs } from "./SimilarSongs";
 import { analyzeForm } from "../../lib/songForm";
@@ -18,15 +19,13 @@ const CadenceCallout: React.FC<{ type: string; label: string }> = ({ type, label
     PAC: "border-secondary-container/50 bg-secondary-container/10 text-on-secondary-container",
     IAC: "border-secondary-container/40 bg-secondary-container/5 text-on-secondary-container",
     half: "border-primary/30 bg-primary/5 text-primary",
-    deceptive: "border-error/30 bg-error/5 text-error-container",
+    deceptive: "border-error/30 bg-error/5 text-error",
     plagal: "border-tertiary/30 bg-tertiary/5 text-on-surface-variant",
   };
   const cls = colorMap[type] ?? "border-white/10 bg-white/5 text-on-surface-variant";
   return (
     <div className={`flex items-center gap-2 border ${cls} px-3 py-2 rounded-lg`}>
-      <span className="material-symbols-outlined text-sm" style={{ fontVariationSettings: "'FILL' 1" }}>
-        music_note
-      </span>
+      <Music className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
       <span className="text-xs font-medium">{label}</span>
     </div>
   );
@@ -119,12 +118,7 @@ export const TheoryPanel: React.FC = () => {
           {theory.function_explanation && (
             <div className="border border-secondary-container/30 bg-secondary-container/10 p-5 rounded-xl">
               <div className="flex items-center gap-2 mb-2">
-                <span
-                  className="material-symbols-outlined text-secondary-container"
-                  style={{ fontVariationSettings: "'FILL' 1" }}
-                >
-                  lightbulb
-                </span>
+                <Lightbulb className="w-4 h-4 text-secondary" aria-hidden="true" />
                 <h4 className="text-sm font-semibold text-on-secondary-container">
                   AI Insight
                 </h4>
@@ -170,12 +164,7 @@ export const TheoryPanel: React.FC = () => {
           {/* Grounded similar song citation from theory object */}
           {theory.similar_song && (
             <div className="flex items-center gap-3 bg-surface-container-high rounded-lg px-4 py-3 border border-white/5">
-              <span
-                className="material-symbols-outlined text-primary"
-                style={{ fontVariationSettings: "'FILL' 1" }}
-              >
-                queue_music
-              </span>
+              <ListMusic className="w-5 h-5 text-primary shrink-0" aria-hidden="true" />
               <div>
                 <p className="text-xs text-on-surface-variant font-semibold uppercase tracking-widest">
                   Similar song
@@ -190,12 +179,7 @@ export const TheoryPanel: React.FC = () => {
         analysis.theory_explanation && (
           <div className="mt-4 border border-secondary-container/30 bg-secondary-container/10 p-5 rounded-xl">
             <div className="flex items-center gap-2 mb-2">
-              <span
-                className="material-symbols-outlined text-secondary-container"
-                style={{ fontVariationSettings: "'FILL' 1" }}
-              >
-                lightbulb
-              </span>
+              <Lightbulb className="w-4 h-4 text-secondary" aria-hidden="true" />
               <h4 className="text-sm font-semibold text-on-secondary-container">
                 AI Insight
               </h4>

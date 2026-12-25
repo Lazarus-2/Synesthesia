@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { JamRoomClient, JamRoomState, LoopRegion } from "./jamRoom";
+import { JamRoomClient, LoopRegion } from "./jamRoom";
 
 describe("JamRoomClient State & Protocol Orchestration", () => {
   let client: JamRoomClient;

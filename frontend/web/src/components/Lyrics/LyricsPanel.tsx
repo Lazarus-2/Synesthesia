@@ -105,26 +105,40 @@ export const LyricsPanel: React.FC = () => {
   }, [activeIdx]);
 
   if (status === "idle") {
-    return <p className="text-sm text-on-surface-variant">No track loaded yet.</p>;
+    return (
+      <div className="p-6 flex-grow">
+        <p className="text-sm text-on-surface-variant">No track loaded yet.</p>
+      </div>
+    );
   }
   if (status === "loading") {
-    return <p className="text-sm text-on-surface-variant">Loading lyrics from LRCLIB…</p>;
+    return (
+      <div className="p-6 flex-grow">
+        <p className="text-sm text-on-surface-variant">Loading lyrics from LRCLIB…</p>
+      </div>
+    );
   }
   if (status === "error") {
-    return <p className="text-sm text-error">Couldn&apos;t reach the lyrics service.</p>;
+    return (
+      <div className="p-6 flex-grow">
+        <p className="text-sm text-error">Couldn&apos;t reach the lyrics service.</p>
+      </div>
+    );
   }
   if (status === "empty") {
     return (
-      <p className="text-sm text-on-surface-variant">
-        No lyrics in LRCLIB for {trackName ? `“${trackName}”` : "this track"}.
-      </p>
+      <div className="p-6 flex-grow">
+        <p className="text-sm text-on-surface-variant">
+          No lyrics in LRCLIB for {trackName ? `“${trackName}”` : "this track"}.
+        </p>
+      </div>
     );
   }
 
   if (!syncedLines.length) {
     // Plain text fallback.
     return (
-      <div className="prose prose-invert max-w-none whitespace-pre-wrap text-on-surface-variant text-sm leading-relaxed">
+      <div className="p-6 overflow-y-auto flex-grow prose prose-invert max-w-none whitespace-pre-wrap text-on-surface-variant text-sm leading-relaxed">
         {plainLyrics}
       </div>
     );
@@ -133,7 +147,7 @@ export const LyricsPanel: React.FC = () => {
   return (
     <div
       ref={scrollerRef}
-      className="max-h-[60vh] overflow-y-auto px-4 py-6 space-y-3"
+      className="max-h-[60vh] overflow-y-auto p-6 space-y-3"
       role="list"
       aria-label="Synced lyrics"
     >

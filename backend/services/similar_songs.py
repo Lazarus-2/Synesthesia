@@ -205,7 +205,9 @@ async def fetch_similar_songs(
     cached = await cache.get(ck)
     if cached:
         try:
-            return json.loads(cached)
+            parsed = json.loads(cached)
+            if isinstance(parsed, list):
+                return [item for item in parsed if isinstance(item, dict)]
         except (ValueError, TypeError):
             pass
 

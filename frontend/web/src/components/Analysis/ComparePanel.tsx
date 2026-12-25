@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState } from "react";
+import { ArrowLeftRight, Check } from "lucide-react";
 import { useAnalysisStore } from "../../store/useAnalysisStore";
 import { useToastStore } from "../../store/useToastStore";
 import { apiGet, ApiError } from "../../lib/apiClient";
@@ -187,7 +188,7 @@ export const ComparePanel: React.FC = () => {
           {/* Header columns */}
           <div className="flex items-start gap-4 bg-surface-container-high rounded-lg p-4 border border-white/5">
             <SongColumn label="Song A" song={analysisA} />
-            <span className="material-symbols-outlined text-on-surface-variant pt-4">compare_arrows</span>
+            <ArrowLeftRight className="w-5 h-5 text-on-surface-variant mt-4 shrink-0" aria-hidden="true" />
             <SongColumn label="Song B" song={songB} />
           </div>
 
@@ -236,7 +237,7 @@ export const ComparePanel: React.FC = () => {
                 <span className="text-on-surface-variant">vs</span>
                 <span>{songB.time_signature ?? "4/4"}</span>
                 {result.sameMeter && (
-                  <span className="material-symbols-outlined text-sm text-secondary-container">check</span>
+                  <Check className="w-4 h-4 text-secondary" aria-hidden="true" />
                 )}
               </div>
             </div>

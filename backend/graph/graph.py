@@ -22,8 +22,11 @@ Vault refs:
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import threading
+from pathlib import Path
+from typing import Any
 
 from langgraph.graph import END, START, StateGraph
 
@@ -104,9 +107,23 @@ def build_graph(checkpointer):
 # Module-level singleton built on first access. Locked because LangGraph
 # may be invoked from concurrent contexts (FastAPI request handlers in the
 # API process, multiple Taskiq workers in the worker process).
-_compiled_graph = None
-_checkpointer = None
+_compiled_graph: Any = None
+_checkpointer: Any = None
+_sqlite_conn: Any = None
+_compiled_backend: str | None = None
+_compiled_db_path: str | None = None
 _graph_lock = threading.Lock()
+_async_graph_lock: asyncio.Lock | None = None
+_async_graph_loop_id: int | None = None
+
+
+def _get_async_lock() -> asyncio.Lock:
+    global _async_graph_lock, _async_graph_loop_id
+    loop_id = id(asyncio.get_running_loop())
+    if _async_graph_lock is None or _async_graph_loop_id != loop_id:
+        _async_graph_lock = asyncio.Lock()
+        _async_graph_loop_id = loop_id
+    return _async_graph_lock
 
 
 def _build_mongo_checkpointer():
@@ -128,28 +145,144 @@ def _build_mongo_checkpointer():
     return saver
 
 
+def _build_sync_sqlite_checkpointer():
+    """Construct a sync SqliteSaver for sync callers when database_backend=='sqlite'."""
+    import sqlite3
+
+    from langgraph.checkpoint.sqlite import SqliteSaver
+
+    from backend.config import get_settings
+
+    s = get_settings()
+    if s.sqlite_db_path != ":memory:":
+        Path(s.sqlite_db_path).parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(s.sqlite_db_path, check_same_thread=False)
+    conn.execute("PRAGMA journal_mode=WAL;")
+    conn.execute("PRAGMA busy_timeout=5000;")
+    saver = SqliteSaver(conn)
+    saver.setup()
+    logger.info("LangGraph checkpointer: SqliteSaver(path=%s)", s.sqlite_db_path)
+    return saver, conn
+
+
+async def _build_async_sqlite_checkpointer():
+    """Construct an AsyncSqliteSaver with WAL mode for async SQLite persistence."""
+    import aiosqlite
+    from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
+
+    from backend.config import get_settings
+
+    s = get_settings()
+    if s.sqlite_db_path != ":memory:":
+        Path(s.sqlite_db_path).parent.mkdir(parents=True, exist_ok=True)
+    conn = await aiosqlite.connect(s.sqlite_db_path)
+    await conn.execute("PRAGMA journal_mode=WAL;")
+    await conn.execute("PRAGMA synchronous=NORMAL;")
+    await conn.execute("PRAGMA busy_timeout=5000;")
+    await conn.commit()
+    saver = AsyncSqliteSaver(conn)
+    await saver.setup()
+    logger.info("LangGraph checkpointer: AsyncSqliteSaver(path=%s)", s.sqlite_db_path)
+    return saver, conn
+
+
 def get_graph():
     """Return the compiled graph, building it (and the checkpointer) lazily.
 
     Safe to call from both API and worker processes. The first caller pays
     the build cost (~ms); the lock serializes concurrent first-callers.
     """
-    global _compiled_graph, _checkpointer
-    if _compiled_graph is None:
+    global _compiled_graph, _checkpointer, _sqlite_conn, _compiled_backend, _compiled_db_path
+    from backend.config import get_settings
+
+    s = get_settings()
+    backend_name = s.database_backend
+    db_path = s.sqlite_db_path if backend_name == "sqlite" else s.mongo_uri
+
+    if (
+        _compiled_graph is None
+        or _compiled_backend != backend_name
+        or _compiled_db_path != db_path
+    ):
         with _graph_lock:
-            if _compiled_graph is None:
-                _checkpointer = _build_mongo_checkpointer()
+            if (
+                _compiled_graph is None
+                or _compiled_backend != backend_name
+                or _compiled_db_path != db_path
+            ):
+                if backend_name == "sqlite":
+                    _checkpointer, _sqlite_conn = _build_sync_sqlite_checkpointer()
+                else:
+                    _checkpointer = _build_mongo_checkpointer()
+                    _sqlite_conn = None
                 _compiled_graph = build_graph(_checkpointer)
+                _compiled_backend = backend_name
+                _compiled_db_path = db_path
+    return _compiled_graph
+
+
+_default_get_graph = get_graph
+
+
+async def aget_graph():
+    """Async counterpart to :func:`get_graph` using AsyncSqliteSaver in SQLite mode."""
+    global _compiled_graph, _checkpointer, _sqlite_conn, _compiled_backend, _compiled_db_path
+    from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
+
+    from backend.config import get_settings
+
+    s = get_settings()
+    backend_name = s.database_backend
+    if backend_name != "sqlite":
+        return get_graph()
+
+    db_path = s.sqlite_db_path
+    needs_rebuild = (
+        _compiled_graph is None
+        or _compiled_backend != "sqlite"
+        or _compiled_db_path != db_path
+        or not isinstance(_checkpointer, AsyncSqliteSaver)
+    )
+    if needs_rebuild:
+        async with _get_async_lock():
+            needs_rebuild = (
+                _compiled_graph is None
+                or _compiled_backend != "sqlite"
+                or _compiled_db_path != db_path
+                or not isinstance(_checkpointer, AsyncSqliteSaver)
+            )
+            if needs_rebuild:
+                if _sqlite_conn is not None:
+                    try:
+                        res = _sqlite_conn.close()
+                        if asyncio.iscoroutine(res):
+                            await res
+                    except Exception:  # noqa: BLE001
+                        pass
+                _checkpointer, _sqlite_conn = await _build_async_sqlite_checkpointer()
+                _compiled_graph = build_graph(_checkpointer)
+                _compiled_backend = "sqlite"
+                _compiled_db_path = db_path
     return _compiled_graph
 
 
 def reset_graph_for_tests() -> None:
     """Drop the cached graph + checkpointer. For tests only."""
-    global _compiled_graph, _checkpointer
-    if _checkpointer is not None:
+    global _compiled_graph, _checkpointer, _sqlite_conn, _compiled_backend, _compiled_db_path
+    if _checkpointer is not None and hasattr(_checkpointer, "close"):
         try:
             _checkpointer.close()
         except Exception:  # noqa: BLE001 — cleanup path
             pass
+    if _sqlite_conn is not None:
+        try:
+            res = _sqlite_conn.close()
+            if asyncio.iscoroutine(res):
+                res.close()
+        except Exception:  # noqa: BLE001 — cleanup path
+            pass
     _compiled_graph = None
     _checkpointer = None
+    _sqlite_conn = None
+    _compiled_backend = None
+    _compiled_db_path = None

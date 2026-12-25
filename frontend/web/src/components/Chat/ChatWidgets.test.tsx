@@ -1,7 +1,7 @@
 import React from "react";
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
-import { parseChordName, chordIntervals, chordToNotes, auditionChord, auditionArpeggio } from "./audioWidgets";
+import { render, screen, fireEvent } from "@testing-library/react";
+import { parseChordName, chordIntervals, chordToNotes } from "./audioWidgets";
 import { ChordPillWidget } from "./ChordPillWidget";
 import { ProgressionAuditionWidget } from "./ProgressionAuditionWidget";
 import { MeasureLink } from "./MeasureLink";

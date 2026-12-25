@@ -1,17 +1,10 @@
 "use client";
 
-// HomeClient — the interactive shell for the / route.
-// Extracted from app/page.tsx (Plan 2 F1) so the Next.js page boundary
-// stays a Server Component. The whole tree under here is still rendered
-// client-side because every panel uses Zustand hooks, but we no longer
-// implicitly opt the page module out of server rendering. This also lets
-// future server-fetched data (initial analysis, user prefs from D4) pass
-// down as props without a hooks dance.
-
 import React, { Suspense, useEffect, useRef, useTransition } from "react";
-import { useAppStore } from "../store/useAppStore";
-import { useAnalysisStore } from "../store/useAnalysisStore";
 import dynamic from "next/dynamic";
+import { Settings } from "lucide-react";
+import { useAppStore, type Tab } from "../store/useAppStore";
+import { useAnalysisStore } from "../store/useAnalysisStore";
 import { useAuthStore } from "../store/useAuthStore";
 import { UploadModal } from "../components/Upload/UploadModal";
 import { AnalyzingView } from "../components/Analysis/AnalyzingView";
@@ -82,6 +75,14 @@ const ChordTimeline = dynamic(
   () => import("../components/Analysis/ChordTimeline").then((m) => m.ChordTimeline),
   { ssr: false, loading: () => <TimelineSkeleton /> }
 );
+const LookaheadBanner = dynamic(
+  () => import("../components/Player/LookaheadBanner").then((m) => m.LookaheadBanner),
+  { ssr: false }
+);
+const MusicalAnnouncer = dynamic(
+  () => import("../components/Analysis/MusicalAnnouncer").then((m) => m.MusicalAnnouncer),
+  { ssr: false }
+);
 const TheoryPanel = dynamic(
   () => import("../components/Analysis/TheoryPanel").then((m) => m.TheoryPanel),
   { ssr: false, loading: () => <PanelSkeleton label="theory" /> }
@@ -114,6 +115,10 @@ const AuraRing = dynamic(
   () => import("../components/Synesthesia/AuraRing").then((m) => m.AuraRing),
   { ssr: false }
 );
+const WebGpuVisualizer = dynamic(
+  () => import("../components/Synesthesia/WebGpuVisualizer").then((m) => m.WebGpuVisualizer),
+  { ssr: false }
+);
 const ReharmSandbox = dynamic(
   () => import("../components/Player/ReharmSandbox").then((m) => m.ReharmSandbox),
   { ssr: false }
@@ -123,38 +128,56 @@ const AudioEngine = dynamic(
   { ssr: false }
 );
 
-const RIGHT_TABS = [
-  { id: "play" as const, label: "PLAY" },
-  { id: "theory" as const, label: "THEORY" },
-  { id: "stems" as const, label: "STEMS" },
-  { id: "lyrics" as const, label: "LYRICS" },
-] as const;
+const ALL_TABS: { id: Tab; label: string; isSettings?: boolean }[] = [
+  { id: "play", label: "PLAY" },
+  { id: "theory", label: "THEORY" },
+  { id: "stems", label: "STEMS" },
+  { id: "lyrics", label: "LYRICS" },
+  { id: "compare", label: "COMPARE" },
+  { id: "chat", label: "CHAT" },
+  { id: "settings", label: "Settings", isSettings: true },
+];
 
 export default function HomeClient() {
-  const { activeTab, setActiveTab } = useAppStore();
+  const { activeTab, setActiveTab, visualizerMode } = useAppStore();
   const { analysis, jobStatus } = useAnalysisStore();
   const loadExisting = useAnalysisStore((s) => s.loadExisting);
   const loadAuth = useAuthStore((s) => s.loadFromStorage);
+  const tabRefs = useRef<(HTMLButtonElement | null)[]>([]);
 
   const [isTabPending, startTabTransition] = useTransition();
 
-  const handleTabSelect = (tabId: typeof activeTab) => {
+  const handleTabSelect = (tabId: Tab) => {
     startTabTransition(() => {
       setActiveTab(tabId);
     });
   };
 
-  // Rehydrate the JWT from localStorage once on mount so an authed user who
-  // hard-reloads the player keeps the chat tab unlocked (no sign-in flash).
+  const handleTabKeyDown = (e: React.KeyboardEvent, idx: number) => {
+    let nextIdx = -1;
+    if (e.key === "ArrowRight") {
+      e.preventDefault();
+      nextIdx = (idx + 1) % ALL_TABS.length;
+    } else if (e.key === "ArrowLeft") {
+      e.preventDefault();
+      nextIdx = (idx - 1 + ALL_TABS.length) % ALL_TABS.length;
+    } else if (e.key === "Home") {
+      e.preventDefault();
+      nextIdx = 0;
+    } else if (e.key === "End") {
+      e.preventDefault();
+      nextIdx = ALL_TABS.length - 1;
+    }
+    if (nextIdx !== -1) {
+      handleTabSelect(ALL_TABS[nextIdx].id);
+      tabRefs.current[nextIdx]?.focus();
+    }
+  };
+
   useEffect(() => {
     loadAuth();
   }, [loadAuth]);
 
-  // Open an already-analyzed song in the full player via `/?job=<id>` (Library
-  // and Collections link here). Read the query param client-only from
-  // window.location — NOT useSearchParams, which would force a Suspense
-  // boundary and fail the static build for this page. Guard so it runs once
-  // and only when nothing is already loaded.
   const jobLoadAttempted = useRef(false);
   useEffect(() => {
     if (jobLoadAttempted.current) return;
@@ -165,10 +188,8 @@ export default function HomeClient() {
     void loadExisting(jobId);
   }, [loadExisting]);
 
-  // Show analyzing overlay when processing
   const isProcessing = jobStatus === "queued" || jobStatus === "processing" || jobStatus === "error";
 
-  // Landing page (no analysis loaded)
   if (!analysis && !isProcessing) {
     return (
       <>
@@ -178,9 +199,6 @@ export default function HomeClient() {
     );
   }
 
-  // Analyzing overlay. Render ONLY AnalyzingView — UploadModal is an opaque
-  // fixed z-50 layer and (since `analysis` is still null while processing) it
-  // would render ON TOP of the z-40 AnalyzingView, hiding the progress bar.
   if (isProcessing) {
     return (
       <>
@@ -190,10 +208,9 @@ export default function HomeClient() {
     );
   }
 
-  // Player View — Stitch 12-col grid layout
   return (
     <div className="relative flex flex-col h-screen bg-background pb-16">
-      {/* Scriabin Aura Ring — fixed full-screen glow behind the UI. */}
+      {/* Scriabin Aura Ring — always mounted behind the player UI */}
       <Suspense fallback={null}>
         <AuraRing />
       </Suspense>
@@ -201,16 +218,27 @@ export default function HomeClient() {
       <div className="relative z-10 flex flex-col h-full">
         <Header />
 
-        {/* On mobile the two panels STACK and the whole area scrolls (with bottom
-            padding so content clears the fixed transport bar); on lg+ it's a
-            fixed-height 12-col split where each panel scrolls independently. */}
         <div className="flex-grow grid grid-cols-1 lg:grid-cols-12 gap-0 overflow-y-auto lg:overflow-hidden pb-24 lg:pb-0">
-          {/* Left Panel — Waveform, Chord Timeline (8 cols) */}
+          {/* Left Panel — Torus Visualizer, Waveform, Lookahead, Chord Timeline (8 cols) */}
           <div className="lg:col-span-8 flex flex-col gap-0 p-4 lg:p-6 lg:pr-3 lg:overflow-y-auto hide-scrollbar reveal-up">
             <RehearseBanner />
+
+            {visualizerMode === "torus" && (
+              <div className="h-44 sm:h-52 rounded-xl overflow-hidden border border-white/10 mb-4 shrink-0">
+                <Suspense fallback={null}>
+                  <WebGpuVisualizer />
+                </Suspense>
+              </div>
+            )}
+
             <Suspense fallback={<WaveformSkeleton />}>
               <WaveformPlayer />
             </Suspense>
+
+            <Suspense fallback={null}>
+              <LookaheadBanner />
+            </Suspense>
+
             <div className="mt-4">
               <Suspense fallback={<TimelineSkeleton />}>
                 <ChordTimeline />
@@ -218,83 +246,54 @@ export default function HomeClient() {
             </div>
           </div>
 
-          {/* Right Panel — Tabbed (4 cols). Mobile: a tall, self-contained panel
-              below the waveform; lg+: fills the column height. */}
+          {/* Right Panel — Tabbed (4 cols) */}
           <div
             className="lg:col-span-4 flex flex-col glass-panel border-t border-l-0 lg:border-l lg:border-t-0 border-white/5 border-r-0 border-b-0 min-h-[70vh] lg:min-h-0 reveal-up"
             style={{ animationDelay: "0.12s" }}
           >
-            {/* Tab Header */}
-            <div role="tablist" aria-label="Analysis panels" className="flex border-b border-white/10 shrink-0">
-              {RIGHT_TABS.map((tab) => (
-                <button
-                  key={tab.id}
-                  role="tab"
-                  aria-selected={activeTab === tab.id}
-                  aria-controls="analysis-tabpanel"
-                  className={`flex-1 py-4 text-center text-xs font-semibold tracking-widest transition-colors relative focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary ${
-                    activeTab === tab.id
-                      ? "text-on-surface"
-                      : "text-on-surface-variant hover:text-on-surface"
-                  }`}
-                  onClick={() => handleTabSelect(tab.id)}
-                >
-                  {tab.label}
-                  {activeTab === tab.id && (
-                    <div className="absolute bottom-0 left-0 right-0 h-0.5 bg-primary-container" />
-                  )}
-                </button>
-              ))}
-              {/* Extra tabs outside the "Play/Theory/Stems" group */}
-              <button
-                role="tab"
-                aria-selected={activeTab === "compare"}
-                aria-controls="analysis-tabpanel"
-                className={`flex-1 py-4 text-center text-xs font-semibold tracking-widest transition-colors relative focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary ${
-                  activeTab === "compare"
-                    ? "text-on-surface"
-                    : "text-on-surface-variant hover:text-on-surface"
-                }`}
-                onClick={() => handleTabSelect("compare")}
-              >
-                COMPARE
-                {activeTab === "compare" && (
-                  <div className="absolute bottom-0 left-0 right-0 h-0.5 bg-primary-container" />
-                )}
-              </button>
-              <button
-                role="tab"
-                aria-selected={activeTab === "chat"}
-                aria-controls="analysis-tabpanel"
-                className={`flex-1 py-4 text-center text-xs font-semibold tracking-widest transition-colors relative focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary ${
-                  activeTab === "chat"
-                    ? "text-on-surface"
-                    : "text-on-surface-variant hover:text-on-surface"
-                }`}
-                onClick={() => handleTabSelect("chat")}
-              >
-                CHAT
-                {activeTab === "chat" && (
-                  <div className="absolute bottom-0 left-0 right-0 h-0.5 bg-secondary-container" />
-                )}
-              </button>
-              <button
-                role="tab"
-                aria-selected={activeTab === "settings"}
-                aria-controls="analysis-tabpanel"
-                aria-label="Settings"
-                className={`px-4 py-4 text-center transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary ${
-                  activeTab === "settings"
-                    ? "text-on-surface"
-                    : "text-on-surface-variant hover:text-on-surface"
-                }`}
-                onClick={() => handleTabSelect("settings")}
-              >
-                <span className="material-symbols-outlined text-lg">settings</span>
-              </button>
+            {/* Horizontally scrollable W3C APG Tab Header */}
+            <div
+              role="tablist"
+              aria-label="Analysis panels"
+              className="flex border-b border-white/10 shrink-0 overflow-x-auto hide-scrollbar"
+            >
+              {ALL_TABS.map((tab, idx) => {
+                const isSelected = activeTab === tab.id;
+                const underlineColor = tab.id === "chat" ? "bg-secondary" : "bg-primary-container";
+                return (
+                  <button
+                    key={tab.id}
+                    ref={(el) => {
+                      tabRefs.current[idx] = el;
+                    }}
+                    type="button"
+                    role="tab"
+                    tabIndex={isSelected ? 0 : -1}
+                    aria-selected={isSelected}
+                    aria-controls="analysis-tabpanel"
+                    aria-label={tab.isSettings ? "Settings" : undefined}
+                    className={`${
+                      tab.isSettings ? "px-4 shrink-0" : "flex-1 min-w-[68px]"
+                    } py-4 text-center text-xs font-semibold tracking-widest transition-colors relative focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary ${
+                      isSelected ? "text-on-surface" : "text-on-surface-variant hover:text-on-surface"
+                    }`}
+                    onClick={() => handleTabSelect(tab.id)}
+                    onKeyDown={(e) => handleTabKeyDown(e, idx)}
+                  >
+                    {tab.isSettings ? (
+                      <Settings className="w-4 h-4 mx-auto" aria-hidden="true" />
+                    ) : (
+                      tab.label
+                    )}
+                    {isSelected && (
+                      <div className={`absolute bottom-0 left-0 right-0 h-0.5 ${underlineColor}`} />
+                    )}
+                  </button>
+                );
+              })}
             </div>
 
-            {/* Tab Content — keyed by tab so each panel fades in on switch */}
+            {/* Tab Content */}
             <div
               id="analysis-tabpanel"
               role="tabpanel"
@@ -318,6 +317,9 @@ export default function HomeClient() {
 
         <BottomBar />
         <ToastContainer />
+        <Suspense fallback={null}>
+          <MusicalAnnouncer />
+        </Suspense>
       </div>
       <Suspense fallback={null}>
         <ReharmSandbox />

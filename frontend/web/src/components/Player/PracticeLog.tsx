@@ -1,6 +1,7 @@
 "use client";
 
 import React from "react";
+import { Timer } from "lucide-react";
 import { usePracticeLogStore } from "../../store/usePracticeLogStore";
 import { useAnalysisStore } from "../../store/useAnalysisStore";
 
@@ -15,7 +16,7 @@ export const PracticeLog: React.FC = () => {
 
   return (
     <span className="text-xs text-on-surface-variant flex items-center gap-1" title="Your practice on this song">
-      <span className="material-symbols-outlined text-[14px]">timer</span>
+      <Timer className="w-3.5 h-3.5" aria-hidden="true" />
       Practiced {mins}m{streakDays > 1 ? ` · ${streakDays}-day streak` : ""}
     </span>
   );

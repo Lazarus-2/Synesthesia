@@ -14,8 +14,8 @@ from contextvars import ContextVar
 from langchain_core.tools import tool
 from pydantic import BaseModel, Field
 
-from backend.database import get_mongodb
-from backend.repositories.analysis_repo import AnalysisRepo
+from backend.repositories import AnalysisRepo, get_analysis_repo
+from backend.repositories.sqlite.analysis_repo import SqliteAnalysisRepository
 from backend.schemas import Instrument
 
 # similarity_chain removed in G4.4; find_similar_songs @tool rewired in G4.5.
@@ -100,16 +100,16 @@ def get_chord_color_tool(chord: str) -> dict:
 # ---------------------------------------------------------------------------
 
 
-def _resolve_analysis_repo() -> AnalysisRepo:
-    """Build an AnalysisRepo bound to the live Mongo handle.
+def _resolve_analysis_repo() -> AnalysisRepo | SqliteAnalysisRepository:
+    """Build an AnalysisRepo/SqliteAnalysisRepository bound to the configured backend.
 
     Isolated in its own function so tests can monkeypatch it without a DB.
     """
-    return AnalysisRepo(get_mongodb())
+    return get_analysis_repo()
 
 
 async def _read_owned_or_public(
-    repo: AnalysisRepo, job_id: str, uid: str | None
+    repo: AnalysisRepo | SqliteAnalysisRepository, job_id: str, uid: str | None
 ) -> dict | None:
     """Resolve an analysis honoring ownership.
 

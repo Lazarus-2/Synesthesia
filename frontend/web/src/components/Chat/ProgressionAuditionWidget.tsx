@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState } from "react";
+import { ArrowLeftRight, PlayCircle, Repeat, Volume2 } from "lucide-react";
 import { getChordColor, ensureBorderContrast } from "../../lib/music";
 import { auditionProgression } from "./audioWidgets";
 
@@ -88,9 +89,7 @@ export const ProgressionAuditionWidget: React.FC<ProgressionAuditionWidgetProps>
       {/* Header and Toggle Controls */}
       <div className="flex items-center justify-between gap-2 border-b border-white/5 pb-2">
         <div className="flex items-center gap-1.5">
-          <span className="material-symbols-outlined text-sm text-secondary-container">
-            compare_arrows
-          </span>
+          <ArrowLeftRight className="w-4 h-4 text-secondary" aria-hidden="true" />
           <span className="text-xs font-semibold text-on-surface tracking-wide uppercase">
             A/B Progression Audition
           </span>
@@ -143,11 +142,13 @@ export const ProgressionAuditionWidget: React.FC<ProgressionAuditionWidgetProps>
               }}
               disabled={!!playingProgression}
               aria-label="Play original progression A"
-              className="inline-flex items-center gap-1 text-[11px] text-secondary-container hover:underline disabled:opacity-50"
+              className="inline-flex items-center gap-1 text-[11px] text-secondary hover:underline disabled:opacity-50"
             >
-              <span className="material-symbols-outlined text-[14px]">
-                {playingProgression === "A" ? "volume_up" : "play_circle"}
-              </span>
+              {playingProgression === "A" ? (
+                <Volume2 className="w-3.5 h-3.5" aria-hidden="true" />
+              ) : (
+                <PlayCircle className="w-3.5 h-3.5" aria-hidden="true" />
+              )}
               Audition A
             </button>
           </div>
@@ -172,11 +173,13 @@ export const ProgressionAuditionWidget: React.FC<ProgressionAuditionWidgetProps>
               }}
               disabled={!!playingProgression}
               aria-label="Play reharmonized progression B"
-              className="inline-flex items-center gap-1 text-[11px] text-secondary-container hover:underline disabled:opacity-50"
+              className="inline-flex items-center gap-1 text-[11px] text-secondary hover:underline disabled:opacity-50"
             >
-              <span className="material-symbols-outlined text-[14px]">
-                {playingProgression === "B" ? "volume_up" : "play_circle"}
-              </span>
+              {playingProgression === "B" ? (
+                <Volume2 className="w-3.5 h-3.5" aria-hidden="true" />
+              ) : (
+                <PlayCircle className="w-3.5 h-3.5" aria-hidden="true" />
+              )}
               Audition B
             </button>
           </div>
@@ -193,9 +196,7 @@ export const ProgressionAuditionWidget: React.FC<ProgressionAuditionWidgetProps>
           aria-label="Compare original and reharmonized progressions back to back"
           className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-white/10 hover:bg-white/15 text-on-surface border border-white/10 transition-colors disabled:opacity-50"
         >
-          <span className="material-symbols-outlined text-[15px] text-secondary-container">
-            sync_alt
-          </span>
+          <Repeat className="w-3.5 h-3.5 text-secondary" aria-hidden="true" />
           {playingProgression === "compare" ? "Comparing A vs B…" : "A/B Compare (Ear Training)"}
         </button>
       </div>

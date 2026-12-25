@@ -325,6 +325,7 @@ class ChatRequest(BaseModel):
     analysis_job_id: str | None = None
     session_id: str | None = None
     tutor_mode: bool = False
+    llm_provider: str | None = None
 
 
 class ChatResponse(BaseModel):

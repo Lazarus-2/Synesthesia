@@ -11,6 +11,7 @@ import re
 from typing import Any
 
 from fastapi import HTTPException
+from fastapi.params import Depends as DependsParam
 
 from backend.auth import UserPrincipal
 
@@ -31,17 +32,35 @@ async def _enforce_owned_read(
     - Anonymous doc (owner is None) -> readable by anyone, including token-less callers
     - Owned doc (owner is not None) -> readable ONLY by matching principal.user_id
     """
-    if not hasattr(db, "song_analyses"):
+    from backend.config import get_settings
+    from backend.services.job_store import get_job_owner
+
+    if isinstance(db, DependsParam):
+        db = None
+
+    if get_settings().database_backend != "sqlite" and not hasattr(db, "song_analyses"):
+        queued_owner = await get_job_owner(job_id)
+        if queued_owner is not None:
+            if principal is None or principal.user_id != queued_owner:
+                raise HTTPException(status_code=404, detail="Not found")
+            return
         if allow_missing:
             return
         raise HTTPException(status_code=404, detail="Not found")
 
-    doc = await db.song_analyses.find_one({"_id": job_id}, {"user_id": 1})
-    if doc is None:
+    from backend.repositories import get_analysis_repo
+
+    repo = get_analysis_repo(db)
+    exists, owner = await repo.get_owner_id(job_id)
+    if not exists:
         if allow_missing:
+            queued_owner = await get_job_owner(job_id)
+            if queued_owner is not None and (
+                principal is None or principal.user_id != queued_owner
+            ):
+                raise HTTPException(status_code=404, detail="Not found")
             return
         raise HTTPException(status_code=404, detail="Not found")
-    owner = doc.get("user_id")
     if owner is not None:
         if principal is None or principal.user_id != owner:
             raise HTTPException(status_code=404, detail="Not found")

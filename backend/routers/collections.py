@@ -17,7 +17,7 @@ from backend.auth import UserPrincipal, require_user
 from backend.config import get_settings
 from backend.database import get_mongodb
 from backend.ratelimit import limiter
-from backend.repositories import CollectionRepo
+from backend.repositories import get_analysis_repo, get_collection_repo
 from backend.schemas import (
     AddSongRequest,
     CollectionCreateRequest,
@@ -39,7 +39,7 @@ async def create_collection(
     name = req.name.strip()
     if not name:
         raise HTTPException(status_code=400, detail="Name must not be empty")
-    repo = CollectionRepo(db)
+    repo = get_collection_repo(db)
     cid = uuid.uuid4().hex
     created_at = datetime.now(UTC)
     doc = {
@@ -67,7 +67,7 @@ async def list_collections(
     """List the caller's collections/setlists, newest first."""
     limit = max(1, min(limit, 100))
     offset = max(0, offset)
-    repo = CollectionRepo(db)
+    repo = get_collection_repo(db)
     docs, total = await repo.list_owned(principal.user_id, skip=offset, limit=limit)
     items = [
         {
@@ -97,7 +97,7 @@ async def get_collection(
     ids with no matching analysis are skipped — but ``song_ids`` is returned
     verbatim so the client can tell which entries dropped.
     """
-    repo = CollectionRepo(db)
+    repo = get_collection_repo(db)
     doc = await repo.get_owned(cid, principal.user_id)
     if doc is None:
         raise HTTPException(status_code=404, detail="Collection not found")
@@ -114,25 +114,25 @@ async def get_collection(
             "duration": 1,
             "user_id": 1,
         }
-        cursor = db.song_analyses.find({"_id": {"$in": ids}}, projection)
-        async for s in cursor:
+        analysis_repo = get_analysis_repo(db)
+        for s in await analysis_repo.list_by_ids(ids, projection=projection):
             owner = s.get("user_id")
             if owner is None or owner == principal.user_id:
                 by_id[s["_id"]] = s
 
     songs = []
     for sid in ids:
-        s = by_id.get(sid)
-        if s is None:
+        row = by_id.get(sid)
+        if row is None:
             continue
         songs.append(
             {
                 "job_id": sid,
-                "title": s.get("title"),
-                "artist": s.get("artist"),
-                "key": s.get("key"),
-                "tempo": s.get("tempo"),
-                "duration": s.get("duration"),
+                "title": row.get("title"),
+                "artist": row.get("artist"),
+                "key": row.get("key"),
+                "tempo": row.get("tempo"),
+                "duration": row.get("duration"),
             }
         )
 
@@ -168,7 +168,7 @@ async def update_collection(
         fields["description"] = req.description
     if req.song_ids is not None:
         fields["song_ids"] = req.song_ids
-    repo = CollectionRepo(db)
+    repo = get_collection_repo(db)
     ok = await repo.update(cid, principal.user_id, fields)
     if not ok:
         raise HTTPException(status_code=404, detail="Collection not found")
@@ -184,7 +184,7 @@ async def delete_collection(
     db=Depends(get_mongodb),
 ):
     """Delete a collection the caller owns."""
-    repo = CollectionRepo(db)
+    repo = get_collection_repo(db)
     ok = await repo.delete(cid, principal.user_id)
     if not ok:
         raise HTTPException(status_code=404, detail="Collection not found")
@@ -201,7 +201,7 @@ async def add_song_to_collection(
     db=Depends(get_mongodb),
 ):
     """Append a song (by job_id) to a collection the caller owns (idempotent)."""
-    repo = CollectionRepo(db)
+    repo = get_collection_repo(db)
     ok = await repo.add_song(cid, principal.user_id, req.job_id)
     if not ok:
         raise HTTPException(status_code=404, detail="Collection not found")
@@ -218,7 +218,7 @@ async def remove_song_from_collection(
     db=Depends(get_mongodb),
 ):
     """Remove a song from a collection the caller owns."""
-    repo = CollectionRepo(db)
+    repo = get_collection_repo(db)
     ok = await repo.remove_song(cid, principal.user_id, job_id)
     if not ok:
         raise HTTPException(status_code=404, detail="Collection not found")

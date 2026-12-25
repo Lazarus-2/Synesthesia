@@ -14,6 +14,7 @@ Public surface:
 
 from __future__ import annotations
 
+import inspect
 import json
 import logging
 import re
@@ -201,6 +202,22 @@ class ScaffoldingState:
             "relief_unlocked": bool(self.relief_unlocked),
             "metadata": dict(self.metadata),
         }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> ScaffoldingState:
+        """Reconstruct ScaffoldingState from a persisted dict, ignoring computed keys."""
+        level = max(1, min(4, int(data.get("level", 1))))
+        strikes = max(0, min(3, int(data.get("strikes", 0))))
+        relief = bool(data.get("relief_unlocked", strikes >= 3))
+        meta = data.get("metadata")
+        return cls(
+            session_id=str(data.get("session_id") or ""),
+            topic=str(data.get("topic") or "general"),
+            level=level,
+            strikes=strikes,
+            relief_unlocked=relief,
+            metadata=dict(meta) if isinstance(meta, dict) else {},
+        )
 
 
 _SCAFFOLDING_SESSIONS: dict[str, ScaffoldingState] = {}
@@ -552,7 +569,11 @@ def _tools_enabled() -> bool:
 # ---------------------------------------------------------------------------
 
 
-def build_aura_agent(tools: list | None = None, tutor_mode: bool = False):  # noqa: ANN201, ARG001  # M-5: return type in docstring; tutor_mode kept for API compat (I-1: persona injected via SystemMessage, not here)
+def build_aura_agent(
+    tools: list | None = None,
+    tutor_mode: bool = False,
+    llm_provider: str | None = None,
+):  # noqa: ANN201, ARG001  # M-5: return type in docstring; tutor_mode kept for API compat (I-1: persona injected via SystemMessage, not here)
     """Construct the AURA react agent (spec §4).
 
     Uses ``langchain.agents.create_agent`` (the non-deprecated successor to
@@ -564,7 +585,7 @@ def build_aura_agent(tools: list | None = None, tutor_mode: bool = False):  # no
     ``RunnableWithFallbacks`` exposes no ``bind_tools``. Provider fallback is
     preserved by the ``stream_aura``/``run_aura`` degrade path (``chat_chain``
     carries the full fallback chain).  ``checkpointer=None`` because history is
-    injected explicitly from Mongo ``chat_sessions`` (spec §6), not persisted
+    injected explicitly from Mongo/SQLite ``chat_sessions`` (spec §6), not persisted
     in-graph.
 
     I-1 fix: NO static prompt is passed here — the full grounded system prompt
@@ -582,11 +603,18 @@ def build_aura_agent(tools: list | None = None, tutor_mode: bool = False):  # no
 
     temperature = float(getattr(get_settings(), "creative_temperature", 0.7) or 0.7)
     s = get_settings()
+    override_provider = (llm_provider or "").strip().lower()
+    effective_provider = override_provider or (s.effective_chat_provider or "").lower()
+    effective_model = (
+        ""
+        if (override_provider and override_provider != (s.effective_chat_provider or "").lower())
+        else s.effective_chat_model
+    )
     # Bare primary model — create_agent binds ``tools`` itself (see docstring).
     model = build_agent_model(
         temperature,
-        provider=s.effective_chat_provider,
-        model=s.effective_chat_model,
+        provider=effective_provider,
+        model=effective_model,
     )
 
     # I-1: no system_prompt argument — the per-call SystemMessage in
@@ -672,10 +700,82 @@ def _agent_messages(
 # ---------------------------------------------------------------------------
 
 
+def _resolve_active_scaffolding(
+    message: str,
+    history: list[dict],
+    session_id: str | None,
+    topic: str,
+    scaffolding_state: ScaffoldingState | dict[str, Any] | None,
+) -> ScaffoldingState:
+    """Resolve/seed scaffolding state (persisted or in-memory) and evaluate this turn."""
+    if isinstance(scaffolding_state, ScaffoldingState):
+        active = scaffolding_state
+        if session_id:
+            active.session_id = session_id
+            key = f"{session_id}:{topic}" if topic else session_id
+            _SCAFFOLDING_SESSIONS[key] = active
+    elif isinstance(scaffolding_state, dict):
+        active = ScaffoldingState.from_dict(scaffolding_state)
+        if session_id:
+            active.session_id = session_id
+            key = f"{session_id}:{topic}" if topic else session_id
+            _SCAFFOLDING_SESSIONS[key] = active
+    elif session_id:
+        active = get_scaffolding_state(session_id, topic)
+    else:
+        active = ScaffoldingState(session_id="transient", topic=topic)
+
+    last_asst = next(
+        (h["content"] for h in reversed(history) if h.get("role") == "assistant"),
+        None,
+    )
+    eval_result = evaluate_learner_response(message, last_asst)
+    if eval_result is not None:
+        active.record_attempt(eval_result)
+    return active
+
+
+def _build_agent_compat(
+    *,
+    tools: list | None,
+    tutor_mode: bool,
+    llm_provider: str | None,
+):
+    """Call build_aura_agent while remaining compatible with 2-arg test monkeypatches."""
+    sig = inspect.signature(build_aura_agent)
+    if llm_provider and (
+        "llm_provider" in sig.parameters
+        or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
+    ):
+        return build_aura_agent(tools=tools, tutor_mode=tutor_mode, llm_provider=llm_provider)
+    return build_aura_agent(tools=tools, tutor_mode=tutor_mode)
+
+
+async def _degrade_chat_stream(
+    message: str,
+    history: list[dict],
+    analysis: dict[str, Any] | None,
+    llm_provider: str | None = None,
+) -> AsyncGenerator[str, None]:
+    """Call chat_chain.get_chat_response_stream compatibly with 3-arg test stubs."""
+    fn = chat_chain.get_chat_response_stream
+    sig = inspect.signature(fn)
+    if llm_provider and (
+        "llm_provider" in sig.parameters
+        or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
+    ):
+        async for tok in fn(message, history, analysis=analysis, llm_provider=llm_provider):
+            yield tok
+    else:
+        async for tok in fn(message, history, analysis=analysis):
+            yield tok
+
+
 async def _degrade_stream(
     message: str,
     history: list[dict],
     analysis: dict[str, Any] | None,
+    llm_provider: str | None = None,
 ) -> AsyncGenerator[ServerSentEvent, None]:
     """Degrade to the async-streaming chat_chain path and stream it as
     chunk+done (spec §5/§10).
@@ -686,7 +786,9 @@ async def _degrade_stream(
     fallback so this always yields usable text.
     """
     accumulated = ""
-    async for token in chat_chain.get_chat_response_stream(message, history, analysis=analysis):
+    async for token in _degrade_chat_stream(
+        message, history, analysis=analysis, llm_provider=llm_provider
+    ):
         accumulated += token
         yield _sse("chunk", {"text": token})
     yield _sse("done", {"text": accumulated})
@@ -707,6 +809,7 @@ async def stream_aura(
     scaffolding_state: ScaffoldingState | dict[str, Any] | None = None,
     session_id: str | None = None,
     topic: str = "general",
+    llm_provider: str | None = None,
 ) -> AsyncGenerator[ServerSentEvent, None]:
     """Stream AURA's answer as SSE frames (spec §8).
 
@@ -722,16 +825,9 @@ async def stream_aura(
     """
     active_scaffolding: ScaffoldingState | None = None
     if tutor_mode:
-        if isinstance(scaffolding_state, ScaffoldingState):
-            active_scaffolding = scaffolding_state
-        elif isinstance(scaffolding_state, dict):
-            active_scaffolding = ScaffoldingState(**scaffolding_state)
-        elif session_id:
-            active_scaffolding = get_scaffolding_state(session_id, topic)
-            last_asst = next((h["content"] for h in reversed(history) if h.get("role") == "assistant"), None)
-            record_learner_turn(session_id, message, topic=topic, last_assistant_msg=last_asst)
-        else:
-            active_scaffolding = ScaffoldingState(session_id="transient", topic=topic)
+        active_scaffolding = _resolve_active_scaffolding(
+            message, history, session_id, topic, scaffolding_state
+        )
 
     scaff_dict = active_scaffolding.to_dict() if active_scaffolding else None
     yield _sse("context", _context_facts(analysis, scaffolding=scaff_dict))
@@ -739,12 +835,16 @@ async def stream_aura(
         yield _sse("scaffolding", scaff_dict)
 
     if not _tools_enabled():
-        async for frame in _degrade_stream(message, history, analysis):
+        async for frame in _degrade_stream(
+            message, history, analysis, llm_provider=llm_provider
+        ):
             yield frame
         return
 
     try:
-        agent = build_aura_agent(tools=tools, tutor_mode=tutor_mode)
+        agent = _build_agent_compat(
+            tools=tools, tutor_mode=tutor_mode, llm_provider=llm_provider
+        )
         messages = _agent_messages(
             message,
             history,
@@ -815,7 +915,9 @@ async def stream_aura(
         yield _sse("done", {"text": final_text})
     except Exception as exc:  # noqa: BLE001
         logger.warning("AURA agent stream failed; degrading: %s", exc, exc_info=True)
-        async for frame in _degrade_stream(message, history, analysis):
+        async for frame in _degrade_stream(
+            message, history, analysis, llm_provider=llm_provider
+        ):
             yield frame
 
 
@@ -834,6 +936,7 @@ async def run_aura(
     scaffolding_state: ScaffoldingState | dict[str, Any] | None = None,
     session_id: str | None = None,
     topic: str = "general",
+    llm_provider: str | None = None,
 ) -> str:
     """Non-streaming AURA. Returns the final answer string.
 
@@ -846,24 +949,21 @@ async def run_aura(
     """
     active_scaffolding: ScaffoldingState | None = None
     if tutor_mode:
-        if isinstance(scaffolding_state, ScaffoldingState):
-            active_scaffolding = scaffolding_state
-        elif isinstance(scaffolding_state, dict):
-            active_scaffolding = ScaffoldingState(**scaffolding_state)
-        elif session_id:
-            active_scaffolding = get_scaffolding_state(session_id, topic)
-            last_asst = next((h["content"] for h in reversed(history) if h.get("role") == "assistant"), None)
-            record_learner_turn(session_id, message, topic=topic, last_assistant_msg=last_asst)
-        else:
-            active_scaffolding = ScaffoldingState(session_id="transient", topic=topic)
+        active_scaffolding = _resolve_active_scaffolding(
+            message, history, session_id, topic, scaffolding_state
+        )
 
     if not _tools_enabled():
         accumulated = ""
-        async for token in chat_chain.get_chat_response_stream(message, history, analysis=analysis):
+        async for token in _degrade_chat_stream(
+            message, history, analysis=analysis, llm_provider=llm_provider
+        ):
             accumulated += token
         return accumulated
     try:
-        agent = build_aura_agent(tools=tools, tutor_mode=tutor_mode)
+        agent = _build_agent_compat(
+            tools=tools, tutor_mode=tutor_mode, llm_provider=llm_provider
+        )
         messages = _agent_messages(
             message,
             history,
@@ -878,6 +978,8 @@ async def run_aura(
     except Exception as exc:  # noqa: BLE001
         logger.warning("AURA agent run failed; degrading: %s", exc, exc_info=True)
         accumulated = ""
-        async for token in chat_chain.get_chat_response_stream(message, history, analysis=analysis):
+        async for token in _degrade_chat_stream(
+            message, history, analysis=analysis, llm_provider=llm_provider
+        ):
             accumulated += token
         return accumulated

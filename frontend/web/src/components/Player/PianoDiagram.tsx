@@ -2,7 +2,7 @@
 
 import React, { useMemo, useEffect, useState } from "react";
 import { ChordDiagram } from "../../types";
-import { NOTES, FLAT_TO_SHARP, computeSmoothnessScore } from "../../lib/music";
+import { NOTES, FLAT_TO_SHARP, solveVoiceLeadingArrows } from "../../lib/music";
 
 interface PianoDiagramProps {
   diagram?: ChordDiagram;
@@ -56,9 +56,7 @@ export const PianoDiagram: React.FC<PianoDiagramProps> = ({
 
     const rightKeys = new Set(right.map((n) => n.key));
     const leftKeys = new Set(left.map((n) => n.key));
-    const activeMidis = new Set(all.map((n) => n.midi));
 
-    // Determine octave span
     let minOct = Math.min(...all.map((n) => n.octave));
     let maxOct = Math.max(...all.map((n) => n.octave));
     if (view88) {
@@ -71,7 +69,7 @@ export const PianoDiagram: React.FC<PianoDiagramProps> = ({
     const octaves: number[] = [];
     for (let o = minOct; o <= maxOct; o++) octaves.push(o);
 
-    return { right, left, all, rightKeys, leftKeys, activeMidis, octaves, minOct, maxOct };
+    return { right, left, all, rightKeys, leftKeys, octaves, minOct, maxOct };
   }, [diagram, view88]);
 
   // Voice leading Hungarian bipartite matching & smoothness calculation
@@ -89,10 +87,10 @@ export const PianoDiagram: React.FC<PianoDiagramProps> = ({
     }
 
     if (prevMidis.length === 0) {
-      return { score: 100, displacements: [], commonTones: [], prevMidis: [] };
+      return { score: 100, arrows: [], displacements: [], commonTones: [], prevMidis: [] };
     }
 
-    const result = computeSmoothnessScore(prevMidis, currentMidis);
+    const result = solveVoiceLeadingArrows(prevMidis, currentMidis);
     return { ...result, prevMidis };
   }, [model, previousDiagram, prevNotes]);
 
@@ -113,17 +111,16 @@ export const PianoDiagram: React.FC<PianoDiagramProps> = ({
     );
   }
 
-  const { rightKeys, leftKeys, activeMidis, octaves, minOct } = model;
+  const { rightKeys, leftKeys, octaves, minOct } = model;
   const whiteCount = octaves.length * 7;
   const vbW = whiteCount * WHITE_W;
-  const vbH = WHITE_H + 36; // Extra headroom for voice-leading bezier curves
+  const vbH = WHITE_H + 36;
 
   const colourFor = (key: string): "right" | "left" | null =>
     rightKeys.has(key) ? "right" : leftKeys.has(key) ? "left" : null;
 
-  // Calculate SVG X coordinate for a given MIDI pitch
   const getPitchCoord = (midi: number): { x: number; y: number; isBlack: boolean } => {
-    const pcIdx = midi % 12;
+    const pcIdx = ((midi % 12) + 12) % 12;
     const oct = Math.floor(midi / 12) - 1;
     const octOffset = (oct - minOct) * 7;
 
@@ -142,13 +139,17 @@ export const PianoDiagram: React.FC<PianoDiagramProps> = ({
   const smoothnessScore = voiceLeading?.score ?? 100;
   const commonTonesList = voiceLeading?.commonTones ?? [];
   const prevChordLabel = previousDiagram?.chord || "previous chord";
-  const ariaLabelText = voiceLeading && voiceLeading.prevMidis.length > 0
-    ? `Transition from ${prevChordLabel} to ${diagram.chord}: Smoothness ${smoothnessScore}%, Stepwise voice leading`
-    : `Piano voicing for ${diagram.chord}`;
+  const hasStepwise = Boolean(voiceLeading?.arrows.some((a) => a.isStepwise));
+  const ariaLabelText =
+    voiceLeading && voiceLeading.prevMidis.length > 0
+      ? `Transition from ${prevChordLabel} to ${diagram.chord}: Smoothness ${smoothnessScore}%, ${
+          hasStepwise ? "Stepwise" : "Leaping"
+        } voice leading`
+      : `Piano voicing for ${diagram.chord}`;
 
   return (
     <div className="w-full bg-surface-container-highest rounded-xl border border-white/10 p-4 flex flex-col items-center justify-center overflow-hidden gap-3">
-      {/* Top Bar: Smoothness Score & Common Tone Retention */}
+      {/* Top Bar: Smoothness Score & 88-Key Toggle */}
       <div className="w-full flex justify-between items-center text-xs">
         <div className="flex items-center gap-2">
           <span className="font-semibold text-on-surface">Voice Leading:</span>
@@ -166,41 +167,74 @@ export const PianoDiagram: React.FC<PianoDiagramProps> = ({
         </div>
 
         <button
+          type="button"
           onClick={() => setView88(!view88)}
-          className="text-[11px] text-primary hover:underline focus:outline-none"
+          className="text-[11px] text-primary hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-primary rounded px-1"
         >
           {view88 ? "Compact View" : "88-Key View"}
         </button>
       </div>
 
-      <div className="w-full aspect-[3/2] flex items-center justify-center overflow-hidden">
+      {/* Scrollable Piano Viewport (88-key horizontally scrollable) */}
+      <div
+        className={`w-full ${
+          view88 ? "overflow-x-auto pb-2" : "aspect-[3/2] flex items-center justify-center overflow-hidden"
+        }`}
+      >
         <svg
           viewBox={`0 0 ${vbW} ${vbH}`}
-          className="w-full h-full"
+          className={view88 ? "min-w-[1100px] h-40 block" : "w-full h-full"}
           preserveAspectRatio="xMidYMid meet"
           role="img"
           aria-label={ariaLabelText}
         >
-          {/* Voice-Leading Bezier Curves (Connecting previous chord pitches to current) */}
-          <g className="voice-leading-curves" opacity={0.85}>
-            {voiceLeading &&
-              voiceLeading.prevMidis.map((pMidi, i) => {
-                const cMidi = model.all[i % model.all.length]?.midi;
-                if (cMidi === undefined || pMidi === cMidi) return null;
+          <defs>
+            <marker id="vl-arrow-up" markerWidth="6" markerHeight="6" refX="4" refY="3" orient="auto">
+              <path d="M0,0 L6,3 L0,6 Z" fill="#10b981" />
+            </marker>
+            <marker id="vl-arrow-down" markerWidth="6" markerHeight="6" refX="4" refY="3" orient="auto">
+              <path d="M0,0 L6,3 L0,6 Z" fill="#38bdf8" />
+            </marker>
+            <marker id="vl-arrow-leap" markerWidth="6" markerHeight="6" refX="4" refY="3" orient="auto">
+              <path d="M0,0 L6,3 L0,6 Z" fill="#a855f7" />
+            </marker>
+          </defs>
 
-                const start = getPitchCoord(pMidi);
-                const end = getPitchCoord(cMidi);
+          {/* Voice-Leading Hungarian Bezier Curves */}
+          <g className="voice-leading-curves" opacity={0.9}>
+            {voiceLeading &&
+              voiceLeading.arrows.map((arrow, i) => {
+                if (arrow.direction === "common" || arrow.fromMidi === arrow.toMidi) return null;
+
+                const start = getPitchCoord(arrow.fromMidi);
+                const end = getPitchCoord(arrow.toMidi);
                 const midX = (start.x + end.x) / 2;
-                const curveY = 10;
+                const curveY = arrow.direction === "leap" ? 4 : 12;
+
+                const stroke =
+                  arrow.direction === "step_up"
+                    ? "#10b981"
+                    : arrow.direction === "step_down"
+                    ? "#38bdf8"
+                    : "#a855f7";
+                const markerEnd =
+                  arrow.direction === "step_up"
+                    ? "url(#vl-arrow-up)"
+                    : arrow.direction === "step_down"
+                    ? "url(#vl-arrow-down)"
+                    : "url(#vl-arrow-leap)";
 
                 return (
                   <path
-                    key={`vl-${pMidi}-${cMidi}-${i}`}
+                    key={`vl-${arrow.fromMidi}-${arrow.toMidi}-${i}`}
+                    data-direction={arrow.direction}
+                    data-semitones={arrow.semitones}
                     d={`M ${start.x} ${start.y} Q ${midX} ${curveY} ${end.x} ${end.y}`}
                     fill="none"
-                    stroke="#ffb547"
+                    stroke={stroke}
                     strokeWidth="2.5"
-                    strokeDasharray="4 2"
+                    strokeDasharray={arrow.direction === "leap" ? "4 3" : undefined}
+                    markerEnd={markerEnd}
                     className="transition-all duration-500"
                   />
                 );
@@ -242,10 +276,9 @@ export const PianoDiagram: React.FC<PianoDiagramProps> = ({
                         {pc}
                       </text>
                     )}
-                    {/* Common tone anchor badge */}
                     {isCommonTone && (
                       <g transform={`translate(${x + WHITE_W / 2}, ${WHITE_H - 26})`}>
-                        <circle r={4.5} fill="#10b981" />
+                        <circle r={4.5} fill="#fbbf24" stroke="#0f131e" strokeWidth={1} />
                         <title>Common Tone Retention Anchor</title>
                       </g>
                     )}
@@ -291,7 +324,7 @@ export const PianoDiagram: React.FC<PianoDiagramProps> = ({
                     )}
                     {isCommonTone && (
                       <g transform={`translate(${x + BLACK_W / 2}, ${BLACK_H - 18})`}>
-                        <circle r={3.5} fill="#10b981" />
+                        <circle r={3.5} fill="#fbbf24" stroke="#0f131e" strokeWidth={1} />
                         <title>Common Tone Retention Anchor</title>
                       </g>
                     )}
@@ -303,12 +336,12 @@ export const PianoDiagram: React.FC<PianoDiagramProps> = ({
         </svg>
       </div>
 
-      {/* Common Tones Badges */}
+      {/* Common Tones & Legend */}
       {commonTonesList.length > 0 && (
-        <div className="flex items-center gap-2 text-[11px] text-on-surface-variant">
+        <div className="flex flex-wrap items-center gap-2 text-[11px] text-on-surface-variant">
           <span>Anchors:</span>
           {commonTonesList.map((m) => {
-            const pc = NOTES[m % 12];
+            const pc = NOTES[((m % 12) + 12) % 12];
             return (
               <span
                 key={m}

@@ -16,10 +16,14 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from backend.config import MAX_AUDIO_DURATION_S
 from backend.ml.meter import beat_accents, detect_meter
 from backend.schemas import BeatEvent
+
+if TYPE_CHECKING:
+    import numpy as np
 
 logger = logging.getLogger(__name__)
 
@@ -87,19 +91,47 @@ def _assemble(beat_times, y, onset_env, sr: int) -> BeatTrackingResult:
     )
 
 
-def track_beats(audio_path: str | Path) -> BeatTrackingResult:
-    """Detect beats, downbeats (1..N per measure), and the song's time signature."""
-    import librosa
+def track_beats(
+    audio_path: str | Path | None = None,
+    y: np.ndarray | None = None,
+    sr: int | None = None,
+) -> BeatTrackingResult:
+    """Detect beats, downbeats (1..N per measure), and the song's time signature.
 
-    try:
-        y, sr = librosa.load(str(audio_path), sr=22050, duration=MAX_AUDIO_DURATION_S)
-    except Exception as e:
-        logger.warning("Beat tracking failed to load %s: %s", audio_path, e)
+    Accepts either ``audio_path`` or preloaded ``(y, sr)`` audio arrays (decoded
+    at 22050 Hz once in ``features_node`` to avoid redundant disk/decode I/O).
+    """
+    import librosa
+    import numpy as np
+
+    if y is not None:
+        audio = np.asarray(y, dtype=np.float32)
+        if audio.ndim > 1:
+            audio = librosa.to_mono(audio)
+        sample_rate = int(sr or 22050)
+        if sample_rate != 22050 and audio.size > 0:
+            audio = librosa.resample(audio, orig_sr=sample_rate, target_sr=22050)
+            sample_rate = 22050
+        y_arr = audio
+        sr_val = sample_rate
+    else:
+        if audio_path is None:
+            return BeatTrackingResult()
+        try:
+            y_arr, sr_raw = librosa.load(str(audio_path), sr=22050, duration=MAX_AUDIO_DURATION_S)
+            sr_val = int(sr_raw)
+        except Exception as e:
+            logger.warning("Beat tracking failed to load %s: %s", audio_path, e)
+            return BeatTrackingResult()
+
+    if y_arr.size == 0:
         return BeatTrackingResult()
 
-    onset_env = librosa.onset.onset_strength(y=y, sr=sr, hop_length=_HOP_LENGTH)
+    onset_env = librosa.onset.onset_strength(y=y_arr, sr=sr_val, hop_length=_HOP_LENGTH)
 
     try:
+        if audio_path is None:
+            raise ImportError("madmom requires a file path")
         # Try madmom if installed (it is not, on py3.12 — falls through).
         from madmom.features.beats import BeatTrackingProcessor, RNNBeatProcessor
 
@@ -109,11 +141,11 @@ def track_beats(audio_path: str | Path) -> BeatTrackingResult:
     except ImportError:
         try:
             _, beat_frames = librosa.beat.beat_track(
-                onset_envelope=onset_env, sr=sr, hop_length=_HOP_LENGTH
+                onset_envelope=onset_env, sr=sr_val, hop_length=_HOP_LENGTH
             )
-            beat_times = librosa.frames_to_time(beat_frames, sr=sr, hop_length=_HOP_LENGTH)
+            beat_times = librosa.frames_to_time(beat_frames, sr=sr_val, hop_length=_HOP_LENGTH)
         except Exception as e:
             logger.warning("Beat tracking failed for %s: %s", audio_path, e)
             return BeatTrackingResult()
 
-    return _assemble(beat_times, y, onset_env, sr)
+    return _assemble(beat_times, y_arr, onset_env, sr_val)

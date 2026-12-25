@@ -1,8 +1,10 @@
 "use client";
 
 import React, { useEffect, useMemo, useRef, useState } from "react";
+import { Loader2, Volume2, X } from "lucide-react";
 import { useReharmStore } from "../../store/useReharmStore";
 import { useAnalysisStore } from "../../store/useAnalysisStore";
+import { ModalDialog } from "../Layout/ModalDialog";
 import { transposeChord } from "../../lib/music";
 import { apiPostJson } from "../../lib/apiClient";
 
@@ -116,33 +118,32 @@ export const ReharmSandbox: React.FC = () => {
   };
 
   return (
-    <div
-      className="fixed inset-0 z-[100] bg-background/80 backdrop-blur-sm flex items-center justify-center p-6"
-      onClick={close}
-      role="dialog"
-      aria-modal="true"
+    <ModalDialog
+      isOpen={open && Boolean(openChord)}
+      onClose={close}
+      ariaLabelledBy="reharm-modal-title"
     >
       <div
-        className="glass-panel rounded-xl max-w-lg w-full p-6 border border-primary/20"
-        onClick={(e) => e.stopPropagation()}
+        className="glass-panel rounded-xl max-w-lg w-full p-6 border border-primary/20 bg-surface-container/95 shadow-2xl"
       >
         <div className="flex items-center justify-between mb-4">
-          <h3 className="font-headline text-xl text-on-surface">
+          <h3 id="reharm-modal-title" className="font-headline text-xl text-on-surface">
             What if <span className="primary-gradient-text">{openChord}</span> was…?
           </h3>
           <button
-            className="text-on-surface-variant hover:text-on-surface"
+            type="button"
+            className="text-on-surface-variant hover:text-on-surface p-1 rounded-full hover:bg-white/10"
             onClick={close}
             aria-label="Close"
           >
-            <span className="material-symbols-outlined">close</span>
+            <X className="w-5 h-5" aria-hidden="true" />
           </button>
         </div>
 
         {/* Loading placeholder while the backend responds. */}
         {loading && (
           <div className="flex items-center gap-2 px-3 py-6 text-sm text-on-surface-variant">
-            <span className="material-symbols-outlined animate-spin text-lg">progress_activity</span>
+            <Loader2 className="w-4 h-4 animate-spin text-primary" aria-hidden="true" />
             Finding substitutions…
           </div>
         )}
@@ -166,11 +167,13 @@ export const ReharmSandbox: React.FC = () => {
                     </div>
                   </div>
                   <button
+                    type="button"
                     className="px-3 py-2 rounded-full glass-panel hover:border-primary/30 text-primary"
                     onClick={() => playChord(s.chord)}
                     title={`Preview ${s.chord}`}
+                    aria-label={`Preview ${s.chord}`}
                   >
-                    <span className="material-symbols-outlined text-lg">volume_up</span>
+                    <Volume2 className="w-4 h-4" aria-hidden="true" />
                   </button>
                 </li>
               ))}
@@ -200,18 +203,20 @@ export const ReharmSandbox: React.FC = () => {
                   </div>
                 </div>
                 <button
+                  type="button"
                   className="px-3 py-2 rounded-full glass-panel hover:border-primary/30 text-primary"
                   onClick={() => playChord(s.result)}
                   title={`Preview ${s.result}`}
+                  aria-label={`Preview ${s.result}`}
                 >
-                  <span className="material-symbols-outlined text-lg">volume_up</span>
+                  <Volume2 className="w-4 h-4" aria-hidden="true" />
                 </button>
               </li>
             ))}
           </ul>
         )}
       </div>
-    </div>
+    </ModalDialog>
   );
 };
 

@@ -55,14 +55,13 @@ class EmbeddedMusicologyAnalytics:
         )
 
     def attach_sqlite(self, sqlite_path: str | Path) -> None:
-        """Attach SQLite database file using DuckDB's sqlite scanner."""
+        """Attach SQLite database file in READ_ONLY mode using DuckDB's sqlite scanner."""
         resolved = Path(sqlite_path).resolve()
         self.sqlite_path = resolved
-        escaped_path = str(resolved).replace("'", "''")
         try:
-            self.con.execute(f"ATTACH '{escaped_path}' AS sqlite_db (TYPE SQLITE);")
+            self.con.execute("ATTACH ? AS sqlite_db (TYPE SQLITE, READ_ONLY);", [str(resolved)])
             self._sqlite_attached = True
-            logger.info("DuckDB attached to SQLite database: %s", resolved)
+            logger.info("DuckDB attached to SQLite database (READ_ONLY): %s", resolved)
         except Exception as e:
             logger.warning("Could not attach SQLite database %s: %s", resolved, e)
             self._sqlite_attached = False
@@ -128,22 +127,48 @@ class EmbeddedMusicologyAnalytics:
             user_id = item.get("user_id")
             title = item.get("title")
             created_at = item.get("created_at")
-            if hasattr(created_at, "timestamp"):
-                ts = created_at.timestamp()
+            if created_at is not None and hasattr(created_at, "timestamp"):
+                ts = float(created_at.timestamp())
             elif isinstance(created_at, (int, float)):
                 ts = float(created_at)
             else:
                 ts = time.time()
-            data = item.get("data") if "data" in item and isinstance(item["data"], dict) else item
-            self.insert_analysis(id=item_id, user_id=user_id, title=title, data=data, created_at=ts)
+            raw_data = item.get("data")
+            data_val: dict[str, Any] | str = (
+                raw_data if isinstance(raw_data, (dict, str)) else item
+            )
+            self.insert_analysis(
+                id=item_id, user_id=user_id, title=title, data=data_val, created_at=ts
+            )
 
-    def get_top_chords(self, limit: int = 20) -> list[dict[str, Any]]:
-        """Compute the most frequent chords across all analyzed songs."""
+    @staticmethod
+    def _build_scope_filter(
+        user_id: str | None = None,
+        *,
+        scope_to_user: bool = False,
+    ) -> tuple[str, list[Any]]:
+        """Build a parameterized ownership WHERE clause."""
+        if not scope_to_user:
+            return "", []
+        if user_id is None:
+            return " AND user_id IS NULL", []
+        return " AND (user_id = ? OR user_id IS NULL)", [str(user_id)]
+
+    def get_top_chords(
+        self,
+        limit: int = 20,
+        *,
+        user_id: str | None = None,
+        scope_to_user: bool = False,
+    ) -> list[dict[str, Any]]:
+        """Compute the most frequent chords across analyzed songs."""
         if not self._table_exists():
             return []
 
+        limit_val = max(1, min(int(limit), 500))
         cols = self._get_columns()
         table = self.source_table
+        scope_sql, scope_params = self._build_scope_filter(user_id, scope_to_user=scope_to_user)
 
         if "chords_json" in cols:
             query = f"""
@@ -156,14 +181,14 @@ class EmbeddedMusicologyAnalytics:
                         )
                     ) as chord
                 FROM {table}
-                WHERE chords_json IS NOT NULL
+                WHERE chords_json IS NOT NULL{scope_sql}
             )
             SELECT chord, count(*) as count
             FROM raw_chords
             WHERE chord IS NOT NULL AND chord != '' AND chord != 'N'
             GROUP BY chord
             ORDER BY count DESC
-            LIMIT {limit}
+            LIMIT ?
             """
         else:
             query = f"""
@@ -185,30 +210,36 @@ class EmbeddedMusicologyAnalytics:
                         END
                     ) as chord
                 FROM {table}
-                WHERE data IS NOT NULL
+                WHERE data IS NOT NULL{scope_sql}
             )
             SELECT chord, count(*) as count
             FROM raw_chords
             WHERE chord IS NOT NULL AND chord != '' AND chord != 'N'
             GROUP BY chord
             ORDER BY count DESC
-            LIMIT {limit}
+            LIMIT ?
             """
 
         try:
-            rows = self.con.execute(query).fetchall()
+            rows = self.con.execute(query, [*scope_params, limit_val]).fetchall()
             return [{"chord": str(row[0]), "count": int(row[1])} for row in rows]
         except Exception as e:
             logger.error("Error computing top chords: %s", e)
             return []
 
-    def get_key_distribution(self) -> list[dict[str, Any]]:
-        """Compute musical key frequency distribution across all analyzed songs."""
+    def get_key_distribution(
+        self,
+        *,
+        user_id: str | None = None,
+        scope_to_user: bool = False,
+    ) -> list[dict[str, Any]]:
+        """Compute musical key frequency distribution across analyzed songs."""
         if not self._table_exists():
             return []
 
         cols = self._get_columns()
         table = self.source_table
+        scope_sql, scope_params = self._build_scope_filter(user_id, scope_to_user=scope_to_user)
 
         if "key" in cols:
             query = f"""
@@ -216,7 +247,7 @@ class EmbeddedMusicologyAnalytics:
                 replace(key, '"', '') as key,
                 count(*) as count
             FROM {table}
-            WHERE key IS NOT NULL AND replace(key, '"', '') != ''
+            WHERE key IS NOT NULL AND replace(key, '"', '') != ''{scope_sql}
             GROUP BY 1
             ORDER BY count DESC
             """
@@ -228,19 +259,24 @@ class EmbeddedMusicologyAnalytics:
             FROM {table}
             WHERE data IS NOT NULL 
               AND json_extract_string(data, '$.key') IS NOT NULL 
-              AND json_extract_string(data, '$.key') != ''
+              AND json_extract_string(data, '$.key') != ''{scope_sql}
             GROUP BY 1
             ORDER BY count DESC
             """
 
         try:
-            rows = self.con.execute(query).fetchall()
+            rows = self.con.execute(query, scope_params).fetchall()
             return [{"key": str(row[0]), "count": int(row[1])} for row in rows]
         except Exception as e:
             logger.error("Error computing key distribution: %s", e)
             return []
 
-    def get_tempo_statistics(self) -> dict[str, Any]:
+    def get_tempo_statistics(
+        self,
+        *,
+        user_id: str | None = None,
+        scope_to_user: bool = False,
+    ) -> dict[str, Any]:
         """Compute summary statistics for song tempos (avg, min, max, median, count)."""
         default_stats = {
             "avg": 0.0,
@@ -258,6 +294,7 @@ class EmbeddedMusicologyAnalytics:
 
         cols = self._get_columns()
         table = self.source_table
+        scope_sql, scope_params = self._build_scope_filter(user_id, scope_to_user=scope_to_user)
 
         if "tempo" in cols:
             query = f"""
@@ -268,7 +305,7 @@ class EmbeddedMusicologyAnalytics:
                 coalesce(round(median(cast(tempo as double)), 2), 0.0),
                 count(cast(tempo as double))
             FROM {table}
-            WHERE tempo IS NOT NULL
+            WHERE tempo IS NOT NULL{scope_sql}
             """
         else:
             query = f"""
@@ -279,11 +316,11 @@ class EmbeddedMusicologyAnalytics:
                 coalesce(round(median(cast(json_extract(data, '$.tempo') as double)), 2), 0.0),
                 count(cast(json_extract(data, '$.tempo') as double))
             FROM {table}
-            WHERE data IS NOT NULL AND json_extract(data, '$.tempo') IS NOT NULL
+            WHERE data IS NOT NULL AND json_extract(data, '$.tempo') IS NOT NULL{scope_sql}
             """
 
         try:
-            row = self.con.execute(query).fetchone()
+            row = self.con.execute(query, scope_params).fetchone()
             if row is None or row[4] == 0:
                 return default_stats
             avg_v = float(row[0])
@@ -306,16 +343,27 @@ class EmbeddedMusicologyAnalytics:
             logger.error("Error computing tempo statistics: %s", e)
             return default_stats
 
-    def get_progression_ngrams(self, n: int = 2, limit: int = 10) -> list[dict[str, Any]]:
+    def get_progression_ngrams(
+        self,
+        n: int = 2,
+        limit: int = 10,
+        *,
+        user_id: str | None = None,
+        scope_to_user: bool = False,
+    ) -> list[dict[str, Any]]:
         """Compute the most common chord progression n-grams of length n."""
-        if n < 1:
+        n_val = int(n)
+        if n_val < 1:
             raise ValueError(f"n must be at least 1, got {n}")
+        limit_val = max(1, min(int(limit), 500))
 
         if not self._table_exists():
             return []
 
         cols = self._get_columns()
         table = self.source_table
+        scope_sql, scope_params = self._build_scope_filter(user_id, scope_to_user=scope_to_user)
+        source_col = "chords_json" if "chords_json" in cols else "data"
 
         if "chords_json" in cols:
             chords_expr = "list_transform(cast(json_extract(chords_json, '$[*].chord') as VARCHAR[]), lambda x: replace(x, '\"', ''))"
@@ -330,62 +378,73 @@ class EmbeddedMusicologyAnalytics:
             END
             """
 
-        if n == 1:
+        if n_val == 1:
             query = f"""
             WITH song_chords AS (
                 SELECT unnest({chords_expr}) as chord
                 FROM {table}
-                WHERE {('chords_json' if 'chords_json' in cols else 'data')} IS NOT NULL
+                WHERE {source_col} IS NOT NULL{scope_sql}
             )
             SELECT chord as ngram, count(*) as count
             FROM song_chords
             WHERE chord IS NOT NULL AND chord != '' AND chord != 'N'
             GROUP BY chord
             ORDER BY count DESC
-            LIMIT {limit}
+            LIMIT ?
             """
+            params: list[Any] = [*scope_params, limit_val]
         else:
-            offset = n - 1
+            offset = n_val - 1
             query = f"""
             WITH song_chords AS (
                 SELECT 
                     id,
                     {chords_expr} as chords
                 FROM {table}
-                WHERE {('chords_json' if 'chords_json' in cols else 'data')} IS NOT NULL
+                WHERE {source_col} IS NOT NULL{scope_sql}
             ),
             filtered_songs AS (
                 SELECT id, list_filter(chords, lambda x: x IS NOT NULL AND x != '' AND x != 'N') as chords
                 FROM song_chords
-                WHERE len(chords) >= {n}
+                WHERE len(chords) >= ?
             ),
             ngrams AS (
                 SELECT 
-                    array_to_string(chords[i : i + {offset}], ' -> ') as ngram
-                FROM filtered_songs, generate_series(1, len(chords) - {n} + 1) as s(i)
+                    array_to_string(chords[i : i + ?], ' -> ') as ngram
+                FROM filtered_songs, generate_series(1, len(chords) - ? + 1) as s(i)
             )
             SELECT ngram, count(*) as count
             FROM ngrams
             WHERE ngram IS NOT NULL AND ngram != ''
             GROUP BY ngram
             ORDER BY count DESC
-            LIMIT {limit}
+            LIMIT ?
             """
+            params = [*scope_params, n_val, offset, n_val, limit_val]
 
         try:
-            rows = self.con.execute(query).fetchall()
+            rows = self.con.execute(query, params).fetchall()
             return [{"ngram": str(row[0]), "count": int(row[1])} for row in rows]
         except Exception as e:
             logger.error("Error computing progression n-grams: %s", e)
             return []
 
-    def get_harmonic_transition_matrix(self, limit: int = 100) -> list[dict[str, Any]]:
-        """Compute bigram transition probabilities between chords across all analyzed songs."""
+    def get_harmonic_transition_matrix(
+        self,
+        limit: int = 100,
+        *,
+        user_id: str | None = None,
+        scope_to_user: bool = False,
+    ) -> list[dict[str, Any]]:
+        """Compute bigram transition probabilities between chords across analyzed songs."""
         if not self._table_exists():
             return []
 
+        limit_val = max(1, min(int(limit), 1000))
         cols = self._get_columns()
         table = self.source_table
+        scope_sql, scope_params = self._build_scope_filter(user_id, scope_to_user=scope_to_user)
+        source_col = "chords_json" if "chords_json" in cols else "data"
 
         if "chords_json" in cols:
             chords_expr = "list_transform(cast(json_extract(chords_json, '$[*].chord') as VARCHAR[]), lambda x: replace(x, '\"', ''))"
@@ -406,7 +465,7 @@ class EmbeddedMusicologyAnalytics:
                 id,
                 list_filter({chords_expr}, lambda x: x IS NOT NULL AND x != '' AND x != 'N') as chords
             FROM {table}
-            WHERE {('chords_json' if 'chords_json' in cols else 'data')} IS NOT NULL
+            WHERE {source_col} IS NOT NULL{scope_sql}
         ),
         pairs AS (
             SELECT 
@@ -431,11 +490,11 @@ class EmbeddedMusicologyAnalytics:
             round(transition_count * 100.0 / sum(transition_count) OVER (PARTITION BY source_chord), 2) AS transition_prob_pct
         FROM counts
         ORDER BY transition_count DESC
-        LIMIT {limit}
+        LIMIT ?
         """
 
         try:
-            rows = self.con.execute(query).fetchall()
+            rows = self.con.execute(query, [*scope_params, limit_val]).fetchall()
             return [
                 {
                     "source_chord": str(row[0]),

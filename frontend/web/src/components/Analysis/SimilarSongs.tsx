@@ -1,6 +1,7 @@
 "use client";
 
 import React from "react";
+import { ExternalLink, Music } from "lucide-react";
 import { useAnalysisStore } from "../../store/useAnalysisStore";
 import type { SimilarSong } from "../../types";
 
@@ -50,9 +51,7 @@ const SimilarSongRow: React.FC<{ song: SimilarSong }> = ({ song }) => (
       </div>
     ) : (
       <div className="w-10 h-10 rounded-md bg-surface-container-high flex items-center justify-center flex-shrink-0">
-        <span className="material-symbols-outlined text-on-surface-variant text-lg">
-          music_note
-        </span>
+        <Music className="w-4 h-4 text-on-surface-variant" aria-hidden="true" />
       </div>
     )}
 
@@ -86,7 +85,7 @@ const SimilarSongRow: React.FC<{ song: SimilarSong }> = ({ song }) => (
         className="flex-shrink-0 text-on-surface-variant hover:text-primary transition-colors"
         aria-label={`Open ${song.title} externally`}
       >
-        <span className="material-symbols-outlined text-base">open_in_new</span>
+        <ExternalLink className="w-4 h-4" aria-hidden="true" />
       </a>
     )}
   </li>

@@ -2,11 +2,15 @@
 
 import React, { useEffect, useRef } from "react";
 import type WaveSurfer from "wavesurfer.js";
+import { Pause, Play } from "lucide-react";
 import { usePlayerStore } from "../../store/usePlayerStore";
 import { useAnalysisStore } from "../../store/useAnalysisStore";
 import { useRehearseStore } from "../../store/useRehearseStore";
 import { usePracticeStore } from "../../store/usePracticeStore";
 import { formatTime } from "../../lib/format";
+import { API_V1 } from "../../lib/apiClient";
+import { ensureAudioContextResumed } from "../../lib/audioGraph";
+import { resolveCachedAudioUrl } from "../../lib/audioCache";
 
 /** The elapsed / remaining time labels. Isolated so ONLY this tiny node
  *  re-renders on each currentTime tick (~10/sec) — the parent WaveformPlayer
@@ -50,11 +54,54 @@ export const WaveformPlayer: React.FC = () => {
 
     // Holder for the cleanup closure — assigned after the async create.
     let cleanup: (() => void) | null = null;
+    let cancelled = false;
+    let objectUrlToRevoke: string | null = null;
+    const abortController = new AbortController();
 
     (async () => {
+      // Resolve OPFS-cached 192k Opus stream for remote backend `/audio/{jobId}` URLs
+      let resolvedUrl = audioFileUrl;
+      const jobId = useAnalysisStore.getState().jobId;
+      const isRemoteAudio =
+        !audioFileUrl.startsWith("blob:") &&
+        !audioFileUrl.startsWith("data:") &&
+        Boolean(jobId);
+
+      if (isRemoteAudio && jobId) {
+        const a = useAnalysisStore.getState().analysis;
+        const opusUrl = `${API_V1}/audio/${encodeURIComponent(jobId)}/opus`;
+        const cached = await resolveCachedAudioUrl(
+          jobId,
+          "full",
+          opusUrl,
+          audioFileUrl,
+          {
+            signal: abortController.signal,
+            metadata: {
+              title: a?.title,
+              artist: a?.artist,
+              key: a?.key,
+              tempo: a?.tempo,
+              duration: a?.duration,
+            },
+          }
+        );
+        if (cancelled) {
+          if (cached.revoke) URL.revokeObjectURL(cached.url);
+          return;
+        }
+        resolvedUrl = cached.url;
+        if (cached.revoke) {
+          objectUrlToRevoke = cached.url;
+        }
+      }
+
+      if (cancelled || !containerRef.current) return;
+
       const WaveSurferCtor = (await import("wavesurfer.js")).default;
+      if (cancelled || !containerRef.current) return;
       const ws: WaveSurfer = WaveSurferCtor.create({
-        container: containerRef.current!,
+        container: containerRef.current,
         waveColor: "rgba(255, 181, 71, 0.4)",
         progressColor: "#ffb547",
         cursorColor: "#c4abff",
@@ -65,31 +112,19 @@ export const WaveformPlayer: React.FC = () => {
         height: 160,
         normalize: true,
         // MediaElement exposes the underlying <audio> via getMediaElement(),
-        // which the AudioEngine bridge needs to intercept the signal for
-        // pitch-preserving slowdown + transpose. WebAudio backend hides
-        // its source node inside an opaque WaveSurfer-owned graph.
+        // which AudioEngine intercepts for SignalsmithStretch + master analyser.
         backend: "MediaElement",
       });
 
-      ws.load(audioFileUrl);
+      ws.load(resolvedUrl);
       ws.on("ready", () => {
         setDuration(ws.getDuration());
         setWavesurfer(ws);
-        // During rehearse, each queued song auto-plays as it becomes ready.
-        // Rehearse is always user-initiated (the "Rehearse" button → navigation
-        // → first user gesture), so the AudioContext is already running and a
-        // programmatic play is allowed. Guarded on `active` so ordinary
-        // single-song loads (Library/Collections "Open") never auto-play.
         if (useRehearseStore.getState().active) {
           setIsPlaying(true);
         }
       });
-      // ``audioprocess`` fires ~60×/sec. Pushing every tick into the store
-      // re-renders every currentTime subscriber (section ribbon, chord strip,
-      // chord diagram, labels) at 60fps — the jank the user reported. The
-      // waveform cursor is drawn natively by WaveSurfer (already smooth), so
-      // React only needs the time for labels + chord highlighting; ~10/sec is
-      // plenty. Throttle to one store write per 100ms.
+      // Throttle store currentTime writes to ~10/sec; waveform cursor renders natively.
       let lastTick = 0;
       ws.on("audioprocess", () => {
         const now = typeof performance !== "undefined" ? performance.now() : Date.now();
@@ -98,20 +133,12 @@ export const WaveformPlayer: React.FC = () => {
           setCurrentTime(ws.getCurrentTime());
         }
       });
-      // Seeks are discrete + need an immediate label update.
       ws.on("seeking", () => setCurrentTime(ws.getCurrentTime()));
       ws.on("finish", () => {
         setIsPlaying(false);
-        // Rehearse mode: when a song finishes, advance to the next queued song.
-        // next() returns null (and self-deactivates) at the end of the queue.
         if (useRehearseStore.getState().active) {
           const nextId = useRehearseStore.getState().next();
           if (nextId) {
-            // loadExisting swaps analysis + audioFileUrl, which re-runs this
-            // effect for the new song (new WaveSurfer instance). It catches its
-            // own errors and resets jobStatus to 'idle' on failure rather than
-            // throwing — so detect that and stop rehearse cleanly so we don't
-            // get stuck on a song that won't load.
             void useAnalysisStore
               .getState()
               .loadExisting(nextId)
@@ -127,7 +154,14 @@ export const WaveformPlayer: React.FC = () => {
       cleanup = () => ws.destroy();
     })();
 
-    return () => { cleanup?.(); };
+    return () => {
+      cancelled = true;
+      abortController.abort();
+      cleanup?.();
+      if (objectUrlToRevoke) {
+        URL.revokeObjectURL(objectUrlToRevoke);
+      }
+    };
   }, [audioFileUrl, setDuration, setWavesurfer, setCurrentTime, setIsPlaying]);
 
   return (
@@ -219,26 +253,14 @@ export const WaveformPlayer: React.FC = () => {
           aria-label={isPlaying ? "Pause" : "Play"}
           className="w-16 h-16 rounded-full bg-gradient-to-br from-primary-container to-tertiary-container flex items-center justify-center shadow-[0_4px_20px_rgba(255,181,71,0.3)] hover:scale-105 active:scale-95 transition-transform focus:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:ring-offset-background"
           onClick={async () => {
-            // AudioEngine reroutes playback through Tone's Web Audio graph
-            // (createMediaElementSource disconnects the element's default
-            // speaker output). Browsers start that context suspended, so
-            // ws.play() would run silently — resume it on this user gesture.
             if (!isPlaying) {
-              try {
-                const tone = await import("tone");
-                await tone.start();
-              } catch {
-                /* no pitch bridge this session — element's default route plays */
-              }
+              await ensureAudioContextResumed();
             }
             setIsPlaying(!isPlaying);
           }}
         >
-          <span
-            className="material-symbols-outlined text-on-primary-container text-3xl"
-            style={{ fontVariationSettings: "'FILL' 1" }}
-          >
-            {isPlaying ? "pause" : "play_arrow"}
+          <span className="text-on-primary-container flex items-center justify-center">
+            {isPlaying ? <Pause className="w-7 h-7 fill-current" /> : <Play className="w-7 h-7 fill-current ml-0.5" />}
           </span>
         </button>
 

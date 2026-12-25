@@ -5,48 +5,10 @@
     "version": "0.1.0"
   },
   "paths": {
-    "/health": {
-      "get": {
-        "summary": "Health",
-        "description": "Liveness probe.\n\nCheap and always-200 so orchestrators can use this for \"is the process\nalive\" without depending on downstream services. For dependency state,\nsee :func:`readiness`.",
-        "operationId": "health_health_get",
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "additionalProperties": true,
-                  "type": "object",
-                  "title": "Response Health Health Get"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/health/ready": {
-      "get": {
-        "summary": "Readiness",
-        "description": "Readiness probe \u2014 pings Mongo and Redis, surfaces per-dependency state.\n\nReturns 200 only when every required dependency is reachable, 503\notherwise with the per-dep breakdown. Use this for Kubernetes\n``readinessProbe`` so traffic doesn't hit a node whose Mongo connection\nis wedged.",
-        "operationId": "readiness_health_ready_get",
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            }
-          }
-        }
-      }
-    },
     "/api/v1/analyze": {
       "post": {
         "summary": "Analyze",
-        "description": "Kicks off the audio chord and theory analysis pipeline.",
+        "description": "Kicks off the audio chord and theory analysis pipeline.\n\nSecurity (Phase 6 G1): ownership is derived from the auth token, never a\nclient-supplied field. Anonymous callers (default config, no token) get\n``user_id=None`` \u2014 a public analysis, exactly as before.",
         "operationId": "analyze_api_v1_analyze_post",
         "requestBody": {
           "content": {
@@ -84,7 +46,7 @@
     "/api/v1/analyze/{job_id}": {
       "get": {
         "summary": "Get Analysis",
-        "description": "Retrieves the current status or completed result of a song analysis job from MongoDB.\n\nPass ``?instrument=guitar`` (etc.) to receive the matching instrument guide;\nomitting it returns no guide rather than an arbitrary one.",
+        "description": "Retrieves the current status or completed result of a song analysis job.\n\nPass ``?instrument=guitar`` (etc.) to receive the matching instrument guide;\nomitting it returns no guide rather than an arbitrary one.\n\nSecurity (Phase 6 G2): an authenticated caller may only read an OWNED\nanalysis they own; anonymous analyses (``user_id is None``) stay public \u2014\nso the cache fast-path is preserved unchanged for anonymous deployments,\nand ownership is enforced *before* the cache can leak an owned payload.",
         "operationId": "get_analysis_api_v1_analyze__job_id__get",
         "parameters": [
           {
@@ -121,6 +83,1160 @@
                 "schema": {
                   "$ref": "#/components/schemas/AnalyzeResponse"
                 }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/jobs/{job_id}/cancel": {
+      "post": {
+        "summary": "Cancel Job",
+        "description": "Cooperatively cancel an in-flight analysis job.",
+        "operationId": "cancel_job_api_v1_jobs__job_id__cancel_post",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/jobs/{job_id}/progress": {
+      "get": {
+        "summary": "Get Analysis Progress",
+        "description": "Server-Sent Events stream of analysis progress.\n\nProtocol (Plan 2 D6 \u2014 tagged events):\n    event: chunk    data: {status, progress, message, ...}   (repeated)\n    event: done     data: {job_id, status: \"done\", ...}      (terminal)\n    event: error    data: {code, message}                    (terminal)\n    : heartbeat                                              (keepalive every 15s)\n\nReactive Redis Pub/Sub:\n    Subscribes directly to ``job:progress:{job_id}``, eliminating the\n    polling sleep loop and emitting milestones with sub-millisecond latency.",
+        "operationId": "get_analysis_progress_api_v1_jobs__job_id__progress_get",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/chat": {
+      "post": {
+        "summary": "Chat",
+        "description": "Grounded AURA chat (non-stream). Identity from the JWT when present;\nin anonymous mode (require_auth=False) chat works without login under a\nshared \"anonymous\" identity. session + history are server-owned;\nover-budget turns refuse before the model.",
+        "operationId": "chat_api_v1_chat_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChatRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/chat/stream": {
+      "post": {
+        "summary": "Chat Stream",
+        "description": "Grounded AURA chat (SSE). Same resolution as /chat (anonymous-allowed\nwhen require_auth=False); streams context/scaffolding/tool/chunk/done/error\nframes from stream_aura via EventSourceResponse.",
+        "operationId": "chat_stream_api_v1_chat_stream_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChatRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/chat/history/{session_id}": {
+      "get": {
+        "summary": "Get Chat History",
+        "description": "Owner-only chat history. Returns 404 (not 403) for a session the caller\ndoesn't own so we don't confirm the existence of someone else's session.",
+        "operationId": "get_chat_history_api_v1_chat_history__session_id__get",
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Session Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/analyze": {
+      "post": {
+        "summary": "Analyze",
+        "description": "Kicks off the audio chord and theory analysis pipeline.\n\nSecurity (Phase 6 G1): ownership is derived from the auth token, never a\nclient-supplied field. Anonymous callers (default config, no token) get\n``user_id=None`` \u2014 a public analysis, exactly as before.",
+        "operationId": "analyze_analyze_post",
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_analyze_analyze_post"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnalyzeResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/analyze/{job_id}": {
+      "get": {
+        "summary": "Get Analysis",
+        "description": "Retrieves the current status or completed result of a song analysis job.\n\nPass ``?instrument=guitar`` (etc.) to receive the matching instrument guide;\nomitting it returns no guide rather than an arbitrary one.\n\nSecurity (Phase 6 G2): an authenticated caller may only read an OWNED\nanalysis they own; anonymous analyses (``user_id is None``) stay public \u2014\nso the cache fast-path is preserved unchanged for anonymous deployments,\nand ownership is enforced *before* the cache can leak an owned payload.",
+        "operationId": "get_analysis_analyze__job_id__get",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          },
+          {
+            "name": "instrument",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Instrument"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnalyzeResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/jobs/{job_id}/cancel": {
+      "post": {
+        "summary": "Cancel Job",
+        "description": "Cooperatively cancel an in-flight analysis job.",
+        "operationId": "cancel_job_jobs__job_id__cancel_post",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/jobs/{job_id}/progress": {
+      "get": {
+        "summary": "Get Analysis Progress",
+        "description": "Server-Sent Events stream of analysis progress.\n\nProtocol (Plan 2 D6 \u2014 tagged events):\n    event: chunk    data: {status, progress, message, ...}   (repeated)\n    event: done     data: {job_id, status: \"done\", ...}      (terminal)\n    event: error    data: {code, message}                    (terminal)\n    : heartbeat                                              (keepalive every 15s)\n\nReactive Redis Pub/Sub:\n    Subscribes directly to ``job:progress:{job_id}``, eliminating the\n    polling sleep loop and emitting milestones with sub-millisecond latency.",
+        "operationId": "get_analysis_progress_jobs__job_id__progress_get",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/chat": {
+      "post": {
+        "summary": "Chat",
+        "description": "Grounded AURA chat (non-stream). Identity from the JWT when present;\nin anonymous mode (require_auth=False) chat works without login under a\nshared \"anonymous\" identity. session + history are server-owned;\nover-budget turns refuse before the model.",
+        "operationId": "chat_chat_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChatRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/chat/stream": {
+      "post": {
+        "summary": "Chat Stream",
+        "description": "Grounded AURA chat (SSE). Same resolution as /chat (anonymous-allowed\nwhen require_auth=False); streams context/scaffolding/tool/chunk/done/error\nframes from stream_aura via EventSourceResponse.",
+        "operationId": "chat_stream_chat_stream_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChatRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/chat/history/{session_id}": {
+      "get": {
+        "summary": "Get Chat History",
+        "description": "Owner-only chat history. Returns 404 (not 403) for a session the caller\ndoesn't own so we don't confirm the existence of someone else's session.",
+        "operationId": "get_chat_history_chat_history__session_id__get",
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Session Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/theory/reharmonize": {
+      "post": {
+        "summary": "Theory Reharmonize",
+        "description": "Deterministic reharmonization suggestions (Theory Lab).\n\nStateless: no auth, no db. Returns ``{\"suggestions\": [...]}`` where each\nsuggestion is ``{type, label, chord, explanation}``. ``request`` is required\nby the slowapi limiter (keys the rate limit by IP).",
+        "operationId": "theory_reharmonize_api_v1_theory_reharmonize_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReharmonizeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Theory Reharmonize Api V1 Theory Reharmonize Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/theory/reharmonize": {
+      "post": {
+        "summary": "Theory Reharmonize",
+        "description": "Deterministic reharmonization suggestions (Theory Lab).\n\nStateless: no auth, no db. Returns ``{\"suggestions\": [...]}`` where each\nsuggestion is ``{type, label, chord, explanation}``. ``request`` is required\nby the slowapi limiter (keys the rate limit by IP).",
+        "operationId": "theory_reharmonize_theory_reharmonize_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReharmonizeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Theory Reharmonize Theory Reharmonize Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/collections": {
+      "post": {
+        "summary": "Create Collection",
+        "description": "Create a collection or ordered setlist owned by the caller.",
+        "operationId": "create_collection_api_v1_collections_post",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CollectionCreateRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "get": {
+        "summary": "List Collections",
+        "description": "List the caller's collections/setlists, newest first.",
+        "operationId": "list_collections_api_v1_collections_get",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "default": 50,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "default": 0,
+              "title": "Offset"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/collections/{cid}": {
+      "get": {
+        "summary": "Get Collection",
+        "description": "Return a collection with its songs hydrated in ``song_ids`` order.\n\nSongs the caller can't read (owned by another user) are filtered out, and\nids with no matching analysis are skipped \u2014 but ``song_ids`` is returned\nverbatim so the client can tell which entries dropped.",
+        "operationId": "get_collection_api_v1_collections__cid__get",
+        "parameters": [
+          {
+            "name": "cid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Cid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "summary": "Update Collection",
+        "description": "Update the provided (non-None) fields of a collection the caller owns.",
+        "operationId": "update_collection_api_v1_collections__cid__put",
+        "parameters": [
+          {
+            "name": "cid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Cid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CollectionUpdateRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "summary": "Delete Collection",
+        "description": "Delete a collection the caller owns.",
+        "operationId": "delete_collection_api_v1_collections__cid__delete",
+        "parameters": [
+          {
+            "name": "cid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Cid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/collections/{cid}/songs": {
+      "post": {
+        "summary": "Add Song To Collection",
+        "description": "Append a song (by job_id) to a collection the caller owns (idempotent).",
+        "operationId": "add_song_to_collection_api_v1_collections__cid__songs_post",
+        "parameters": [
+          {
+            "name": "cid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Cid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AddSongRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/collections/{cid}/songs/{job_id}": {
+      "delete": {
+        "summary": "Remove Song From Collection",
+        "description": "Remove a song from a collection the caller owns.",
+        "operationId": "remove_song_from_collection_api_v1_collections__cid__songs__job_id__delete",
+        "parameters": [
+          {
+            "name": "cid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Cid"
+            }
+          },
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/collections": {
+      "post": {
+        "summary": "Create Collection",
+        "description": "Create a collection or ordered setlist owned by the caller.",
+        "operationId": "create_collection_collections_post",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CollectionCreateRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "get": {
+        "summary": "List Collections",
+        "description": "List the caller's collections/setlists, newest first.",
+        "operationId": "list_collections_collections_get",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "default": 50,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "default": 0,
+              "title": "Offset"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/collections/{cid}": {
+      "get": {
+        "summary": "Get Collection",
+        "description": "Return a collection with its songs hydrated in ``song_ids`` order.\n\nSongs the caller can't read (owned by another user) are filtered out, and\nids with no matching analysis are skipped \u2014 but ``song_ids`` is returned\nverbatim so the client can tell which entries dropped.",
+        "operationId": "get_collection_collections__cid__get",
+        "parameters": [
+          {
+            "name": "cid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Cid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "summary": "Update Collection",
+        "description": "Update the provided (non-None) fields of a collection the caller owns.",
+        "operationId": "update_collection_collections__cid__put",
+        "parameters": [
+          {
+            "name": "cid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Cid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CollectionUpdateRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "summary": "Delete Collection",
+        "description": "Delete a collection the caller owns.",
+        "operationId": "delete_collection_collections__cid__delete",
+        "parameters": [
+          {
+            "name": "cid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Cid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/collections/{cid}/songs": {
+      "post": {
+        "summary": "Add Song To Collection",
+        "description": "Append a song (by job_id) to a collection the caller owns (idempotent).",
+        "operationId": "add_song_to_collection_collections__cid__songs_post",
+        "parameters": [
+          {
+            "name": "cid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Cid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AddSongRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/collections/{cid}/songs/{job_id}": {
+      "delete": {
+        "summary": "Remove Song From Collection",
+        "description": "Remove a song from a collection the caller owns.",
+        "operationId": "remove_song_from_collection_collections__cid__songs__job_id__delete",
+        "parameters": [
+          {
+            "name": "cid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Cid"
+            }
+          },
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
               }
             }
           },
@@ -236,28 +1352,488 @@
         }
       }
     },
-    "/api/v1/library": {
+    "/auth/signup": {
+      "post": {
+        "summary": "Signup",
+        "description": "Create a user with a hashed password and return a JWT (Plan 3 A9).\n\nIdempotency: returns 409 if the username is already taken. Note that\nthe server still operates in anonymous-friendly mode unless\n``REQUIRE_AUTH=true`` \u2014 sign-up is opt-in for users who want\npersistent libraries / preferences.",
+        "operationId": "signup_auth_signup_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SignUpRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/auth/login": {
+      "post": {
+        "summary": "Login",
+        "description": "Verify password and return a JWT (Plan 3 A9).",
+        "operationId": "login_auth_login_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LoginRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/auth/me": {
       "get": {
-        "summary": "List Library",
-        "description": "List previously-analyzed songs (Plan 3 A7).\n\nSorted by ``created_at`` descending. When ``user_id`` is provided we\nwill (in the auth-on world) filter to that user \u2014 for now we surface\nthe whole collection since ownership isn't enforced.",
-        "operationId": "list_library_api_v1_library_get",
+        "summary": "Whoami",
+        "description": "Return the authenticated principal, or ``null`` when anonymous.",
+        "operationId": "whoami_auth_me_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Whoami Auth Me Get"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/user": {
+      "post": {
+        "summary": "Create Or Update User",
+        "description": "Update the *caller's own* identity/musical-preference fields.\n\nSecurity (Phase 6 G1): identity is taken from the auth token, never the\nclient-supplied ``req.id`` (which is ignored \u2014 a body id that differs is\nrejected). Uses ``update_one``/``$set`` on only the mutable fields so a\ncall can never clobber ``password_hash`` (which the old whole-document\n``replace_one`` silently wiped \u2014 an unauthenticated account-lockout).",
+        "operationId": "create_or_update_user_api_v1_user_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UserRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/user/{user_id}/preferences": {
+      "get": {
+        "summary": "Get User Preferences",
+        "description": "Read the user's persisted analyze/playback defaults (Plan 3 A8).\n\nSecurity (Phase 6 G3): a caller may only read their own preferences. The\nid mismatch is rejected (403) *before* the DB lookup so it can't be used\nto probe which user_ids exist.",
+        "operationId": "get_user_preferences_api_v1_user__user_id__preferences_get",
         "parameters": [
           {
             "name": "user_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "User Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserPreferences"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "summary": "Update User Preferences",
+        "description": "Persist analyze/playback defaults (Plan 3 A8). Upserts the user row.\n\nSecurity (Phase 6 G3): a caller may only modify their own preferences\n(403 on id mismatch, checked before any write).",
+        "operationId": "update_user_preferences_api_v1_user__user_id__preferences_put",
+        "parameters": [
+          {
+            "name": "user_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "User Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UserPreferences"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserPreferences"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/user/{user_id}": {
+      "get": {
+        "summary": "Get User Profile",
+        "description": "Fetches registered profile metadata from MongoDB.\n\nSecurity (Phase 6 G3): a caller may only read their own profile (403 on\nid mismatch before the lookup).",
+        "operationId": "get_user_profile_api_v1_user__user_id__get",
+        "parameters": [
+          {
+            "name": "user_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "User Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/user": {
+      "post": {
+        "summary": "Create Or Update User",
+        "description": "Update the *caller's own* identity/musical-preference fields.\n\nSecurity (Phase 6 G1): identity is taken from the auth token, never the\nclient-supplied ``req.id`` (which is ignored \u2014 a body id that differs is\nrejected). Uses ``update_one``/``$set`` on only the mutable fields so a\ncall can never clobber ``password_hash`` (which the old whole-document\n``replace_one`` silently wiped \u2014 an unauthenticated account-lockout).",
+        "operationId": "create_or_update_user_user_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UserRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/user/{user_id}/preferences": {
+      "get": {
+        "summary": "Get User Preferences",
+        "description": "Read the user's persisted analyze/playback defaults (Plan 3 A8).\n\nSecurity (Phase 6 G3): a caller may only read their own preferences. The\nid mismatch is rejected (403) *before* the DB lookup so it can't be used\nto probe which user_ids exist.",
+        "operationId": "get_user_preferences_user__user_id__preferences_get",
+        "parameters": [
+          {
+            "name": "user_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "User Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserPreferences"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "summary": "Update User Preferences",
+        "description": "Persist analyze/playback defaults (Plan 3 A8). Upserts the user row.\n\nSecurity (Phase 6 G3): a caller may only modify their own preferences\n(403 on id mismatch, checked before any write).",
+        "operationId": "update_user_preferences_user__user_id__preferences_put",
+        "parameters": [
+          {
+            "name": "user_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "User Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UserPreferences"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserPreferences"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/user/{user_id}": {
+      "get": {
+        "summary": "Get User Profile",
+        "description": "Fetches registered profile metadata from MongoDB.\n\nSecurity (Phase 6 G3): a caller may only read their own profile (403 on\nid mismatch before the lookup).",
+        "operationId": "get_user_profile_user__user_id__get",
+        "parameters": [
+          {
+            "name": "user_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "User Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/library": {
+      "get": {
+        "summary": "List Library",
+        "description": "List previously-analyzed songs (Plan 3 A7), newest first.\n\nIdentity comes from the JWT, never the query string (a client-supplied\n``user_id`` could otherwise enumerate another user's library \u2014 BOLA). When\na user is authenticated we filter to analyses they own; in anonymous mode\n(no principal, ``require_auth=False``) we surface the shared collection,\nmatching single-tenant local use.",
+        "operationId": "list_library_api_v1_library_get",
+        "parameters": [
+          {
+            "name": "limit",
             "in": "query",
             "required": false,
             "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "User Id"
+              "type": "integer",
+              "default": 24,
+              "title": "Limit"
             }
           },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "default": 0,
+              "title": "Offset"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LibraryResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/library": {
+      "get": {
+        "summary": "List Library",
+        "description": "List previously-analyzed songs (Plan 3 A7), newest first.\n\nIdentity comes from the JWT, never the query string (a client-supplied\n``user_id`` could otherwise enumerate another user's library \u2014 BOLA). When\na user is authenticated we filter to analyses they own; in anonymous mode\n(no principal, ``require_auth=False``) we surface the shared collection,\nmatching single-tenant local use.",
+        "operationId": "list_library_library_get",
+        "parameters": [
           {
             "name": "limit",
             "in": "query",
@@ -422,11 +1998,170 @@
         }
       }
     },
+    "/search": {
+      "get": {
+        "summary": "Search Tracks",
+        "description": "Search the merged Deezer + MusicBrainz catalog.\n\nReturns ``{results: [...]}`` where each entry has at minimum\n``title``, ``artist``, plus whichever of ``deezer_id``, ``mbid``,\n``preview_url``, ``image_url``, ``album``, ``year`` were resolved.\n\nDeezer (no auth, rich metadata) + MusicBrainz (rate-limited 1/sec,\nauthoritative MBIDs) run in parallel. Merged and deduped by\n``(title.lower, artist.lower)``.\n\nCached for 1h via HybridCache \u2014 search queries are stable, and\nthe upstream APIs (especially MusicBrainz) have aggressive rate\nlimits we should respect.",
+        "operationId": "search_tracks_search_get",
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Q"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "default": 10,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Search Tracks Search Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/lyrics": {
+      "get": {
+        "summary": "Get Lyrics",
+        "description": "Fetch synced + plain lyrics from LRCLIB.\n\nReturns ``{synced_lyrics, plain_lyrics, source}``. Both lyric\nfields are empty strings on a no-match \u2014 the frontend interprets\nthat as \"no lyrics available for this track\".\n\n``duration`` (seconds) is optional but helps LRCLIB disambiguate\ncovers and live versions.",
+        "operationId": "get_lyrics_lyrics_get",
+        "parameters": [
+          {
+            "name": "track_name",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Track Name"
+            }
+          },
+          {
+            "name": "artist_name",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Artist Name"
+            }
+          },
+          {
+            "name": "duration",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Duration"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Get Lyrics Lyrics Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/share/{job_id}": {
       "get": {
         "summary": "Share Analysis",
-        "description": "Read-only public view of a completed analysis (Plan 3 B8).\n\nSame shape as ``GET /analyze/{job_id}`` but explicitly read-only,\nrequires no instrument selector, and is the documented stable URL for\n\"show this analysis to someone.\" Frontend builds the share link as\n``/s/{job_id}`` which proxies here.",
+        "description": "Read-only share view of a completed analysis (Plan 3 B8).\n\nSecurity (REC-OPS-01):\n- Rejects unsafe/traversal ``job_id`` slugs.\n- Enforces ``resolve_readable`` ownership/publicity: anonymous analyses\n  (``user_id is None``) and explicitly ``is_public=True`` analyses are\n  publicly shareable; private owned analyses return 404 to non-owners.\n- Rate-limited via ``read_rate_limit``.",
         "operationId": "share_analysis_api_v1_share__job_id__get",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnalyzeResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/share/{job_id}": {
+      "get": {
+        "summary": "Share Analysis",
+        "description": "Read-only share view of a completed analysis (Plan 3 B8).\n\nSecurity (REC-OPS-01):\n- Rejects unsafe/traversal ``job_id`` slugs.\n- Enforces ``resolve_readable`` ownership/publicity: anonymous analyses\n  (``user_id is None``) and explicitly ``is_public=True`` analyses are\n  publicly shareable; private owned analyses return 404 to non-owners.\n- Rate-limited via ``read_rate_limit``.",
+        "operationId": "share_analysis_share__job_id__get",
         "parameters": [
           {
             "name": "job_id",
@@ -556,10 +2291,57 @@
         }
       }
     },
+    "/api/v1/stems/{job_id}/{stem}/opus": {
+      "get": {
+        "summary": "Serve Stem Opus",
+        "description": "Stream a separated stem transcoded to 192k Opus.\n\nChecks if {stem}.opus exists in settings.stems_dir / job_id /. If not,\ntranscodes from {stem}.wav via ffmpeg or soundfile and caches it.",
+        "operationId": "serve_stem_opus_api_v1_stems__job_id___stem__opus_get",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          },
+          {
+            "name": "stem",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Stem"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/audio/{job_id}": {
       "get": {
         "summary": "Serve Audio",
-        "description": "Stream the analysed audio file by job id.\n\nLooks for any file in ``audio_upload_dir`` whose name starts with the\njob id (the upload pipeline stores them as ``{job_id}_{original_name}``,\nand yt-dlp downloads are renamed to ``{job_id}_{video_id}.mp3`` by\n``ingest_node``). Falls back to a 404 envelope if nothing matches \u2014\nbetter than serving an arbitrary file.",
+        "description": "Stream the analysed audio file by job id.\n\nLooks for any file in ``audio_upload_dir`` whose name starts with the\njob id (the upload pipeline stores them as ``{job_id}_{original_name}``,\nand yt-dlp downloads are renamed to ``{job_id}_{video_id}.mp3`` by\n``ingest_node``). Falls back to a 404 envelope if nothing matches \u2014\nbetter than serving an arbitrary file.\n\nSecurity (Phase 6 G2): owned audio is gated to its owner; anonymous audio\nstays public so the ``/share`` player (which embeds ``/audio/{job_id}``\ntoken-less) keeps working.",
         "operationId": "serve_audio_api_v1_audio__job_id__get",
         "parameters": [
           {
@@ -594,11 +2376,11 @@
         }
       }
     },
-    "/api/v1/jobs/{job_id}/progress": {
+    "/api/v1/audio/{job_id}/opus": {
       "get": {
-        "summary": "Get Analysis Progress",
-        "description": "Server-Sent Events stream of analysis progress.\n\nProtocol (Plan 2 D6 \u2014 tagged events):\n    event: chunk    data: {status, progress, message, ...}   (repeated)\n    event: done     data: {job_id, status: \"done\", ...}      (terminal)\n    event: error    data: {code, message}                    (terminal)\n\nSuccessful jobs end with ``done``; downstream LLM failure or worker\ncrash ends with ``error``. The generator also exits promptly once the\nHTTP client disconnects (``await request.is_disconnected()``) so a\nclosed browser tab doesn't keep us polling Redis for the full lifetime.",
-        "operationId": "get_analysis_progress_api_v1_jobs__job_id__progress_get",
+        "summary": "Serve Audio Opus",
+        "description": "Stream the analysed full audio mix transcoded to 192k Opus.",
+        "operationId": "serve_audio_opus_api_v1_audio__job_id__opus_get",
         "parameters": [
           {
             "name": "job_id",
@@ -616,702 +2398,6 @@
             "content": {
               "application/json": {
                 "schema": {}
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/v1/user": {
-      "post": {
-        "summary": "Create Or Update User",
-        "description": "Registers user identity or updates musical preferences in MongoDB.",
-        "operationId": "create_or_update_user_api_v1_user_post",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/UserRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/v1/user/{user_id}/preferences": {
-      "get": {
-        "summary": "Get User Preferences",
-        "description": "Read the user's persisted analyze/playback defaults (Plan 3 A8).",
-        "operationId": "get_user_preferences_api_v1_user__user_id__preferences_get",
-        "parameters": [
-          {
-            "name": "user_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "title": "User Id"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/UserPreferences"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      },
-      "put": {
-        "summary": "Update User Preferences",
-        "description": "Persist analyze/playback defaults (Plan 3 A8). Upserts the user row.",
-        "operationId": "update_user_preferences_api_v1_user__user_id__preferences_put",
-        "parameters": [
-          {
-            "name": "user_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "title": "User Id"
-            }
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/UserPreferences"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/UserPreferences"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/v1/user/{user_id}": {
-      "get": {
-        "summary": "Get User Profile",
-        "description": "Fetches registered profile metadata from MongoDB.",
-        "operationId": "get_user_profile_api_v1_user__user_id__get",
-        "parameters": [
-          {
-            "name": "user_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "title": "User Id"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/v1/chat": {
-      "post": {
-        "summary": "Chat",
-        "description": "Grounded AURA chat (non-stream). Identity from the JWT; session +\nhistory are server-owned; over-budget turns refuse before the model.",
-        "operationId": "chat_api_v1_chat_post",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ChatRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ChatResponse"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/v1/chat/stream": {
-      "post": {
-        "summary": "Chat Stream",
-        "description": "Grounded AURA chat (SSE). Same resolution as /chat; streams\ncontext/tool/chunk/done/error frames from stream_aura via\nEventSourceResponse (client-disconnect + keepalive for free).",
-        "operationId": "chat_stream_api_v1_chat_stream_post",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ChatRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/v1/chat/history/{session_id}": {
-      "get": {
-        "summary": "Get Chat History",
-        "description": "Owner-only chat history. Returns 404 (not 403) for a session the caller\ndoesn't own so we don't confirm the existence of someone else's session.",
-        "operationId": "get_chat_history_api_v1_chat_history__session_id__get",
-        "parameters": [
-          {
-            "name": "session_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "title": "Session Id"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/analyze": {
-      "post": {
-        "summary": "Analyze",
-        "description": "Kicks off the audio chord and theory analysis pipeline.",
-        "operationId": "analyze_analyze_post",
-        "requestBody": {
-          "content": {
-            "multipart/form-data": {
-              "schema": {
-                "$ref": "#/components/schemas/Body_analyze_analyze_post"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/AnalyzeResponse"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/analyze/{job_id}": {
-      "get": {
-        "summary": "Get Analysis",
-        "description": "Retrieves the current status or completed result of a song analysis job from MongoDB.\n\nPass ``?instrument=guitar`` (etc.) to receive the matching instrument guide;\nomitting it returns no guide rather than an arbitrary one.",
-        "operationId": "get_analysis_analyze__job_id__get",
-        "parameters": [
-          {
-            "name": "job_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "title": "Job Id"
-            }
-          },
-          {
-            "name": "instrument",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Instrument"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/AnalyzeResponse"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/auth/signup": {
-      "post": {
-        "summary": "Signup",
-        "description": "Create a user with a hashed password and return a JWT (Plan 3 A9).\n\nIdempotency: returns 409 if the username is already taken. Note that\nthe server still operates in anonymous-friendly mode unless\n``REQUIRE_AUTH=true`` \u2014 sign-up is opt-in for users who want\npersistent libraries / preferences.",
-        "operationId": "signup_auth_signup_post",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/SignUpRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/AuthResponse"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/auth/login": {
-      "post": {
-        "summary": "Login",
-        "description": "Verify password and return a JWT (Plan 3 A9).",
-        "operationId": "login_auth_login_post",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/LoginRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/AuthResponse"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/auth/me": {
-      "get": {
-        "summary": "Whoami",
-        "description": "Return the authenticated principal, or ``null`` when anonymous.",
-        "operationId": "whoami_auth_me_get",
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "additionalProperties": true,
-                  "type": "object",
-                  "title": "Response Whoami Auth Me Get"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/library": {
-      "get": {
-        "summary": "List Library",
-        "description": "List previously-analyzed songs (Plan 3 A7).\n\nSorted by ``created_at`` descending. When ``user_id`` is provided we\nwill (in the auth-on world) filter to that user \u2014 for now we surface\nthe whole collection since ownership isn't enforced.",
-        "operationId": "list_library_library_get",
-        "parameters": [
-          {
-            "name": "user_id",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "User Id"
-            }
-          },
-          {
-            "name": "limit",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "integer",
-              "default": 24,
-              "title": "Limit"
-            }
-          },
-          {
-            "name": "offset",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "integer",
-              "default": 0,
-              "title": "Offset"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/LibraryResponse"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/search": {
-      "get": {
-        "summary": "Search Tracks",
-        "description": "Search the merged Deezer + MusicBrainz catalog.\n\nReturns ``{results: [...]}`` where each entry has at minimum\n``title``, ``artist``, plus whichever of ``deezer_id``, ``mbid``,\n``preview_url``, ``image_url``, ``album``, ``year`` were resolved.\n\nDeezer (no auth, rich metadata) + MusicBrainz (rate-limited 1/sec,\nauthoritative MBIDs) run in parallel. Merged and deduped by\n``(title.lower, artist.lower)``.\n\nCached for 1h via HybridCache \u2014 search queries are stable, and\nthe upstream APIs (especially MusicBrainz) have aggressive rate\nlimits we should respect.",
-        "operationId": "search_tracks_search_get",
-        "parameters": [
-          {
-            "name": "q",
-            "in": "query",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "title": "Q"
-            }
-          },
-          {
-            "name": "limit",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "integer",
-              "default": 10,
-              "title": "Limit"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "additionalProperties": true,
-                  "title": "Response Search Tracks Search Get"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/lyrics": {
-      "get": {
-        "summary": "Get Lyrics",
-        "description": "Fetch synced + plain lyrics from LRCLIB.\n\nReturns ``{synced_lyrics, plain_lyrics, source}``. Both lyric\nfields are empty strings on a no-match \u2014 the frontend interprets\nthat as \"no lyrics available for this track\".\n\n``duration`` (seconds) is optional but helps LRCLIB disambiguate\ncovers and live versions.",
-        "operationId": "get_lyrics_lyrics_get",
-        "parameters": [
-          {
-            "name": "track_name",
-            "in": "query",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "title": "Track Name"
-            }
-          },
-          {
-            "name": "artist_name",
-            "in": "query",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "title": "Artist Name"
-            }
-          },
-          {
-            "name": "duration",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "integer"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Duration"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "additionalProperties": true,
-                  "title": "Response Get Lyrics Lyrics Get"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/share/{job_id}": {
-      "get": {
-        "summary": "Share Analysis",
-        "description": "Read-only public view of a completed analysis (Plan 3 B8).\n\nSame shape as ``GET /analyze/{job_id}`` but explicitly read-only,\nrequires no instrument selector, and is the documented stable URL for\n\"show this analysis to someone.\" Frontend builds the share link as\n``/s/{job_id}`` which proxies here.",
-        "operationId": "share_analysis_share__job_id__get",
-        "parameters": [
-          {
-            "name": "job_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "title": "Job Id"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/AnalyzeResponse"
-                }
               }
             }
           },
@@ -1422,10 +2508,57 @@
         }
       }
     },
+    "/stems/{job_id}/{stem}/opus": {
+      "get": {
+        "summary": "Serve Stem Opus",
+        "description": "Stream a separated stem transcoded to 192k Opus.\n\nChecks if {stem}.opus exists in settings.stems_dir / job_id /. If not,\ntranscodes from {stem}.wav via ffmpeg or soundfile and caches it.",
+        "operationId": "serve_stem_opus_stems__job_id___stem__opus_get",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          },
+          {
+            "name": "stem",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Stem"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/audio/{job_id}": {
       "get": {
         "summary": "Serve Audio",
-        "description": "Stream the analysed audio file by job id.\n\nLooks for any file in ``audio_upload_dir`` whose name starts with the\njob id (the upload pipeline stores them as ``{job_id}_{original_name}``,\nand yt-dlp downloads are renamed to ``{job_id}_{video_id}.mp3`` by\n``ingest_node``). Falls back to a 404 envelope if nothing matches \u2014\nbetter than serving an arbitrary file.",
+        "description": "Stream the analysed audio file by job id.\n\nLooks for any file in ``audio_upload_dir`` whose name starts with the\njob id (the upload pipeline stores them as ``{job_id}_{original_name}``,\nand yt-dlp downloads are renamed to ``{job_id}_{video_id}.mp3`` by\n``ingest_node``). Falls back to a 404 envelope if nothing matches \u2014\nbetter than serving an arbitrary file.\n\nSecurity (Phase 6 G2): owned audio is gated to its owner; anonymous audio\nstays public so the ``/share`` player (which embeds ``/audio/{job_id}``\ntoken-less) keeps working.",
         "operationId": "serve_audio_audio__job_id__get",
         "parameters": [
           {
@@ -1460,11 +2593,11 @@
         }
       }
     },
-    "/jobs/{job_id}/progress": {
+    "/audio/{job_id}/opus": {
       "get": {
-        "summary": "Get Analysis Progress",
-        "description": "Server-Sent Events stream of analysis progress.\n\nProtocol (Plan 2 D6 \u2014 tagged events):\n    event: chunk    data: {status, progress, message, ...}   (repeated)\n    event: done     data: {job_id, status: \"done\", ...}      (terminal)\n    event: error    data: {code, message}                    (terminal)\n\nSuccessful jobs end with ``done``; downstream LLM failure or worker\ncrash ends with ``error``. The generator also exits promptly once the\nHTTP client disconnects (``await request.is_disconnected()``) so a\nclosed browser tab doesn't keep us polling Redis for the full lifetime.",
-        "operationId": "get_analysis_progress_jobs__job_id__progress_get",
+        "summary": "Serve Audio Opus",
+        "description": "Stream the analysed full audio mix transcoded to 192k Opus.",
+        "operationId": "serve_audio_opus_audio__job_id__opus_get",
         "parameters": [
           {
             "name": "job_id",
@@ -1498,179 +2631,19 @@
         }
       }
     },
-    "/user": {
+    "/api/v1/jam/create": {
       "post": {
-        "summary": "Create Or Update User",
-        "description": "Registers user identity or updates musical preferences in MongoDB.",
-        "operationId": "create_or_update_user_user_post",
+        "tags": [
+          "jam"
+        ],
+        "summary": "Create Jam Room",
+        "description": "Create a new collaborative jam room.",
+        "operationId": "create_jam_room_api_v1_jam_create_post",
         "requestBody": {
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/UserRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/user/{user_id}/preferences": {
-      "get": {
-        "summary": "Get User Preferences",
-        "description": "Read the user's persisted analyze/playback defaults (Plan 3 A8).",
-        "operationId": "get_user_preferences_user__user_id__preferences_get",
-        "parameters": [
-          {
-            "name": "user_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "title": "User Id"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/UserPreferences"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      },
-      "put": {
-        "summary": "Update User Preferences",
-        "description": "Persist analyze/playback defaults (Plan 3 A8). Upserts the user row.",
-        "operationId": "update_user_preferences_user__user_id__preferences_put",
-        "parameters": [
-          {
-            "name": "user_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "title": "User Id"
-            }
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/UserPreferences"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/UserPreferences"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/user/{user_id}": {
-      "get": {
-        "summary": "Get User Profile",
-        "description": "Fetches registered profile metadata from MongoDB.",
-        "operationId": "get_user_profile_user__user_id__get",
-        "parameters": [
-          {
-            "name": "user_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "title": "User Id"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/chat": {
-      "post": {
-        "summary": "Chat",
-        "description": "Grounded AURA chat (non-stream). Identity from the JWT; session +\nhistory are server-owned; over-budget turns refuse before the model.",
-        "operationId": "chat_chat_post",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ChatRequest"
+                "$ref": "#/components/schemas/CreateJamRoomRequest"
               }
             }
           },
@@ -1682,7 +2655,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ChatResponse"
+                  "$ref": "#/components/schemas/CreateJamRoomResponse"
                 }
               }
             }
@@ -1700,16 +2673,64 @@
         }
       }
     },
-    "/chat/stream": {
+    "/api/v1/jam/{room_id}/info": {
+      "get": {
+        "tags": [
+          "jam"
+        ],
+        "summary": "Get Jam Room Info",
+        "description": "Retrieve current state and participant awareness for a room.",
+        "operationId": "get_jam_room_info_api_v1_jam__room_id__info_get",
+        "parameters": [
+          {
+            "name": "room_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Room Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Get Jam Room Info Api V1 Jam  Room Id  Info Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/jam/create": {
       "post": {
-        "summary": "Chat Stream",
-        "description": "Grounded AURA chat (SSE). Same resolution as /chat; streams\ncontext/tool/chunk/done/error frames from stream_aura via\nEventSourceResponse (client-disconnect + keepalive for free).",
-        "operationId": "chat_stream_chat_stream_post",
+        "tags": [
+          "jam"
+        ],
+        "summary": "Create Jam Room",
+        "description": "Create a new collaborative jam room.",
+        "operationId": "create_jam_room_jam_create_post",
         "requestBody": {
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/ChatRequest"
+                "$ref": "#/components/schemas/CreateJamRoomRequest"
               }
             }
           },
@@ -1720,7 +2741,9 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/CreateJamRoomResponse"
+                }
               }
             }
           },
@@ -1737,19 +2760,22 @@
         }
       }
     },
-    "/chat/history/{session_id}": {
+    "/jam/{room_id}/info": {
       "get": {
-        "summary": "Get Chat History",
-        "description": "Owner-only chat history. Returns 404 (not 403) for a session the caller\ndoesn't own so we don't confirm the existence of someone else's session.",
-        "operationId": "get_chat_history_chat_history__session_id__get",
+        "tags": [
+          "jam"
+        ],
+        "summary": "Get Jam Room Info",
+        "description": "Retrieve current state and participant awareness for a room.",
+        "operationId": "get_jam_room_info_jam__room_id__info_get",
         "parameters": [
           {
-            "name": "session_id",
+            "name": "room_id",
             "in": "path",
             "required": true,
             "schema": {
               "type": "string",
-              "title": "Session Id"
+              "title": "Room Id"
             }
           }
         ],
@@ -1758,7 +2784,11 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Get Jam Room Info Jam  Room Id  Info Get"
+                }
               }
             }
           },
@@ -1769,6 +2799,260 @@
                 "schema": {
                   "$ref": "#/components/schemas/HTTPValidationError"
                 }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/analytics/transitions": {
+      "get": {
+        "tags": [
+          "analytics"
+        ],
+        "summary": "Get Harmonic Transitions",
+        "description": "Return harmonic chord bigram transition probabilities scoped to readable songs.",
+        "operationId": "get_harmonic_transitions_api_v1_analytics_transitions_get",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 500,
+              "minimum": 1,
+              "default": 100,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Get Harmonic Transitions Api V1 Analytics Transitions Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/analytics/frequencies": {
+      "get": {
+        "tags": [
+          "analytics"
+        ],
+        "summary": "Get Musicology Frequencies",
+        "description": "Return top chords, key distribution, tempo statistics, and progression n-grams.",
+        "operationId": "get_musicology_frequencies_api_v1_analytics_frequencies_get",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 200,
+              "minimum": 1,
+              "default": 20,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "ngram",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 6,
+              "minimum": 1,
+              "default": 2,
+              "title": "Ngram"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Get Musicology Frequencies Api V1 Analytics Frequencies Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/analytics/transitions": {
+      "get": {
+        "tags": [
+          "analytics"
+        ],
+        "summary": "Get Harmonic Transitions",
+        "description": "Return harmonic chord bigram transition probabilities scoped to readable songs.",
+        "operationId": "get_harmonic_transitions_analytics_transitions_get",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 500,
+              "minimum": 1,
+              "default": 100,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Get Harmonic Transitions Analytics Transitions Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/analytics/frequencies": {
+      "get": {
+        "tags": [
+          "analytics"
+        ],
+        "summary": "Get Musicology Frequencies",
+        "description": "Return top chords, key distribution, tempo statistics, and progression n-grams.",
+        "operationId": "get_musicology_frequencies_analytics_frequencies_get",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 200,
+              "minimum": 1,
+              "default": 20,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "ngram",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 6,
+              "minimum": 1,
+              "default": 2,
+              "title": "Ngram"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Get Musicology Frequencies Analytics Frequencies Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/health": {
+      "get": {
+        "summary": "Health",
+        "description": "Liveness probe.\n\nCheap and always-200 so orchestrators can use this for \"is the process\nalive\" without depending on downstream services. For dependency state,\nsee :func:`readiness`.",
+        "operationId": "health_health_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Health Health Get"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/health/ready": {
+      "get": {
+        "summary": "Readiness",
+        "description": "Readiness probe \u2014 checks configured DB (MongoDB or SQLite WAL) and Redis.",
+        "operationId": "readiness_health_ready_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
               }
             }
           }
@@ -1778,6 +3062,20 @@
   },
   "components": {
     "schemas": {
+      "AddSongRequest": {
+        "properties": {
+          "job_id": {
+            "type": "string",
+            "title": "Job Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "job_id"
+        ],
+        "title": "AddSongRequest",
+        "description": "Client \u2192 POST /collections/{cid}/songs."
+      },
       "AnalyzeResponse": {
         "properties": {
           "job_id": {
@@ -1915,17 +3213,6 @@
             "title": "Difficulty",
             "default": "beginner"
           },
-          "user_id": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "User Id"
-          },
           "file": {
             "anyOf": [
               {
@@ -1964,17 +3251,6 @@
             "type": "string",
             "title": "Difficulty",
             "default": "beginner"
-          },
-          "user_id": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "User Id"
           },
           "file": {
             "anyOf": [
@@ -2024,6 +3300,17 @@
             "type": "boolean",
             "title": "Tutor Mode",
             "default": false
+          },
+          "llm_provider": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Llm Provider"
           }
         },
         "type": "object",
@@ -2183,6 +3470,151 @@
         ],
         "title": "ChordEvent",
         "description": "A single chord at a point in time."
+      },
+      "CollectionCreateRequest": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 120,
+            "title": "Name"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "collection",
+              "setlist"
+            ],
+            "title": "Kind",
+            "default": "collection"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 2000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description"
+          },
+          "song_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 2000,
+            "title": "Song Ids",
+            "default": []
+          }
+        },
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "title": "CollectionCreateRequest",
+        "description": "Client \u2192 POST /collections. Identity (user_id) comes from the JWT, never\nthe body; ``_id`` is server-generated."
+      },
+      "CollectionUpdateRequest": {
+        "properties": {
+          "name": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 120
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 2000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description"
+          },
+          "song_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array",
+                "maxItems": 2000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Song Ids"
+          }
+        },
+        "type": "object",
+        "title": "CollectionUpdateRequest",
+        "description": "Client \u2192 PUT /collections/{cid}. Only the provided (non-None) fields are\napplied."
+      },
+      "CreateJamRoomRequest": {
+        "properties": {
+          "song_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Song Id",
+            "description": "Optional associated song/analysis ID"
+          },
+          "initial_tempo": {
+            "type": "number",
+            "maximum": 300.0,
+            "minimum": 30.0,
+            "title": "Initial Tempo",
+            "default": 120.0
+          }
+        },
+        "type": "object",
+        "title": "CreateJamRoomRequest"
+      },
+      "CreateJamRoomResponse": {
+        "properties": {
+          "room_id": {
+            "type": "string",
+            "title": "Room Id"
+          },
+          "ws_url": {
+            "type": "string",
+            "title": "Ws Url"
+          },
+          "yjs_url": {
+            "type": "string",
+            "title": "Yjs Url"
+          },
+          "config": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Config"
+          }
+        },
+        "type": "object",
+        "required": [
+          "room_id",
+          "ws_url",
+          "yjs_url",
+          "config"
+        ],
+        "title": "CreateJamRoomResponse"
       },
       "HTTPValidationError": {
         "properties": {
@@ -2383,6 +3815,42 @@
           "password"
         ],
         "title": "LoginRequest"
+      },
+      "ReharmonizeRequest": {
+        "properties": {
+          "key": {
+            "type": "string",
+            "maxLength": 32,
+            "title": "Key",
+            "description": "Key, e.g. 'C major', 'A minor'"
+          },
+          "chord": {
+            "type": "string",
+            "maxLength": 32,
+            "title": "Chord",
+            "description": "Chord symbol to reharmonize, e.g. 'C7'"
+          },
+          "next_chord": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 32
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Chord",
+            "description": "The following chord (enables V7/next)"
+          }
+        },
+        "type": "object",
+        "required": [
+          "key",
+          "chord"
+        ],
+        "title": "ReharmonizeRequest",
+        "description": "Client \u2192 POST /theory/reharmonize. Stateless deterministic theory \u2014\nno auth, no db. ``next_chord`` enables the secondary-dominant suggestion."
       },
       "RomanAnalysis": {
         "properties": {
@@ -2852,7 +4320,14 @@
       "UserRequest": {
         "properties": {
           "id": {
-            "type": "string",
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Id"
           },
           "username": {
@@ -2872,7 +4347,6 @@
         },
         "type": "object",
         "required": [
-          "id",
           "username"
         ],
         "title": "UserRequest"

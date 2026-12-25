@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState } from "react";
+import { Music, Volume2 } from "lucide-react";
 import { getChordColor, ensureBorderContrast } from "../../lib/music";
 import { auditionArpeggio } from "./audioWidgets";
 
@@ -50,14 +51,15 @@ export const ChordPillWidget: React.FC<ChordPillWidgetProps> = ({
         borderColor,
       }}
     >
-      <span
-        className={`material-symbols-outlined text-[15px] transition-transform ${
-          isPlaying ? "text-primary animate-pulse scale-110" : "text-on-surface-variant"
-        }`}
-        style={{ color: isPlaying ? chordColor : undefined }}
-      >
-        {isPlaying ? "volume_up" : "music_note"}
-      </span>
+      {isPlaying ? (
+        <Volume2
+          className="w-3.5 h-3.5 text-primary animate-pulse scale-110 transition-transform"
+          style={{ color: chordColor }}
+          aria-hidden="true"
+        />
+      ) : (
+        <Music className="w-3.5 h-3.5 text-on-surface-variant transition-transform" aria-hidden="true" />
+      )}
 
       <span
         className="font-headline font-bold text-on-surface"

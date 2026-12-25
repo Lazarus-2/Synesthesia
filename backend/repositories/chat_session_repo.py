@@ -25,6 +25,55 @@ class ChatSessionRepo:
         """Return the session iff it exists AND belongs to ``user_id``."""
         return await self._coll.find_one({"_id": session_id, "user_id": user_id})
 
+    async def get_owner_id(self, session_id: str) -> tuple[bool, str | None]:
+        """Return ``(exists, user_id)`` using a lightweight projection."""
+        doc = await self._coll.find_one({"_id": session_id}, {"user_id": 1})
+        if doc is None:
+            return False, None
+        return True, doc.get("user_id")
+
+    async def get_scaffolding_state(
+        self, session_id: str, topic: str = "general"
+    ) -> dict[str, Any] | None:
+        """Load persisted AURA ScaffoldingState for *session_id* and *topic*."""
+        doc = await self._coll.find_one(
+            {"_id": session_id}, {"scaffolding_states": 1, "scaffolding_state": 1}
+        )
+        if not doc:
+            return None
+        states = doc.get("scaffolding_states")
+        if isinstance(states, dict) and isinstance(states.get(topic), dict):
+            return dict(states[topic])
+        legacy = doc.get("scaffolding_state")
+        if topic == "general" and isinstance(legacy, dict):
+            return dict(legacy)
+        return None
+
+    async def save_scaffolding_state(
+        self,
+        session_id: str,
+        state: dict[str, Any],
+        *,
+        user_id: str | None = None,
+        topic: str = "general",
+    ) -> None:
+        """Persist AURA ScaffoldingState into ``chat_sessions``."""
+        set_on_insert: dict[str, Any] = {"created_at": datetime.now(UTC)}
+        if user_id is not None:
+            set_on_insert["user_id"] = user_id
+        await self._coll.update_one(
+            {"_id": session_id},
+            {
+                "$set": {
+                    f"scaffolding_states.{topic}": state,
+                    "scaffolding_state": state,
+                    "updated_at": datetime.now(UTC),
+                },
+                "$setOnInsert": set_on_insert,
+            },
+            upsert=True,
+        )
+
     async def append_turn(
         self,
         session_id: str,

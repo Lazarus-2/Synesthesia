@@ -1,7 +1,10 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
+import { Check, Loader2, X } from "lucide-react";
 import { useAnalysisStore } from "../../store/useAnalysisStore";
+import { useToastStore } from "../../store/useToastStore";
+import { cancelAnalysisJob } from "../../lib/apiClient";
 
 const STEPS = [
   { label: "Listening", threshold: 5 },
@@ -30,16 +33,11 @@ function getActiveStep(progress: number): number {
 }
 
 export const AnalyzingView: React.FC = () => {
-  const { jobStatus, jobProgress, jobMessage } = useAnalysisStore();
+  const { jobId, jobStatus, jobProgress, jobMessage, stopProgressStream, setJobStatus, setJobId } =
+    useAnalysisStore();
 
-  // Trickle: backend milestones are coarse and some stages (the local-model
-  // LLM) take a minute+, so the raw % can sit still. A timer eases a
-  // *displayed* value toward the next milestone (capped at 95) so the bar
-  // keeps visibly moving and never looks frozen. All updates happen inside
-  // the interval callback (no synchronous setState in an effect body): it
-  // snaps up to a real milestone, trickles between them, and resets when a
-  // new job starts (progress jumps back down).
   const [shown, setShown] = useState(0);
+  const [cancelling, setCancelling] = useState(false);
 
   useEffect(() => {
     if (jobStatus !== "queued" && jobStatus !== "processing") return;
@@ -59,6 +57,25 @@ export const AnalyzingView: React.FC = () => {
 
   const activeStep = getActiveStep(jobProgress);
   const isError = jobStatus === "error";
+
+  const handleCancel = async () => {
+    if (cancelling) return;
+    setCancelling(true);
+    try {
+      if (jobId) {
+        await cancelAnalysisJob(jobId);
+      }
+      useToastStore.getState().info("Analysis cancelled", "Returned to upload view.");
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Cancellation requested";
+      useToastStore.getState().info("Analysis stopped", msg);
+    } finally {
+      stopProgressStream();
+      setJobStatus("idle", 0, "");
+      setJobId(null);
+      setCancelling(false);
+    }
+  };
 
   return (
     <div className="fixed inset-0 z-40 bg-background flex items-center justify-center relative overflow-hidden">
@@ -125,13 +142,9 @@ export const AnalyzingView: React.FC = () => {
                         }`}
                       >
                         {isDone ? (
-                          <span className="material-symbols-outlined text-[16px] text-on-secondary-container" style={{ fontVariationSettings: "'FILL' 1" }}>
-                            check
-                          </span>
+                          <Check className="w-4 h-4 text-on-secondary-container" aria-hidden="true" />
                         ) : isActive ? (
-                          <span className="material-symbols-outlined text-[16px] text-primary-container animate-spin">
-                            refresh
-                          </span>
+                          <Loader2 className="w-4 h-4 text-primary-container animate-spin" aria-hidden="true" />
                         ) : (
                           <span className="text-xs font-medium text-on-surface-variant">{i + 1}</span>
                         )}
@@ -156,7 +169,7 @@ export const AnalyzingView: React.FC = () => {
         )}
 
         {/* Status Text */}
-        <div className="text-center">
+        <div className="text-center w-full">
           {isError ? (
             <>
               <h2 className="font-headline text-2xl font-medium text-error mb-2">Analysis Failed</h2>
@@ -164,7 +177,7 @@ export const AnalyzingView: React.FC = () => {
               <button
                 type="button"
                 onClick={() => useAnalysisStore.getState().setJobStatus("idle")}
-                className="px-6 py-3 primary-gradient text-on-primary rounded-full font-semibold text-sm tracking-wider uppercase hover:opacity-90 transition-opacity"
+                className="px-6 py-3 primary-gradient text-on-primary rounded-full font-semibold text-sm tracking-wider uppercase hover:opacity-90 transition-opacity focus:outline-none focus-visible:ring-2 focus-visible:ring-primary"
               >
                 Try another song
               </button>
@@ -174,9 +187,6 @@ export const AnalyzingView: React.FC = () => {
               <h2 className="font-headline text-2xl font-medium text-on-surface mb-2">
                 {jobMessage || "Processing..."}
               </h2>
-              {/* Visible progress bar — determinate fill (jobProgress%) with a
-                  shimmer sweep so it reads as "working" even while the backend
-                  percentage is static (e.g. during a long YouTube download). */}
               <div
                 className="w-full h-2.5 rounded-full bg-white/10 overflow-hidden mt-4 mb-3"
                 role="progressbar"
@@ -190,10 +200,19 @@ export const AnalyzingView: React.FC = () => {
                   style={{ width: `${Math.max(4, Math.min(100, shown))}%` }}
                 />
               </div>
-              <p className="text-on-surface-variant flex items-center justify-center gap-2 tabular-nums">
+              <p className="text-on-surface-variant flex items-center justify-center gap-2 tabular-nums mb-6">
                 <span className="w-2 h-2 rounded-full bg-primary-container animate-pulse" />
                 {shown > 0 ? `${Math.round(shown)}% complete` : "Starting analysis…"}
               </p>
+              <button
+                type="button"
+                onClick={handleCancel}
+                disabled={cancelling}
+                className="inline-flex items-center gap-1.5 px-5 py-2 rounded-full glass-panel border border-white/15 text-xs font-semibold uppercase tracking-wider text-on-surface-variant hover:text-error hover:border-error/40 transition-colors disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+              >
+                <X className="w-4 h-4" aria-hidden="true" />
+                {cancelling ? "Cancelling…" : "Cancel Analysis"}
+              </button>
             </>
           )}
         </div>

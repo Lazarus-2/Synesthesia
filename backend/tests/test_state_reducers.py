@@ -119,16 +119,21 @@ class TestFeaturesNodeFailThenSucceed:
             "backend.ml.structure_detection.detect_sections", lambda _p: []
         )
 
+        import asyncio
+        import inspect
+
         # Attempt 1 — fails.
-        out1 = nodes_mod.features_node({"audio_path": "/tmp/x.wav", "retries": 0})
+        res1 = nodes_mod.features_node({"audio_path": "/tmp/x.wav", "retries": 0})
+        out1 = asyncio.run(res1) if inspect.isawaitable(res1) else res1
         assert out1["feature_error"] is not None
         assert out1["errors"]  # appended to the degradation log
         assert should_retry({**out1}) == "retry"
 
         # Attempt 2 — succeeds; feature_error cleared, features present.
-        out2 = nodes_mod.features_node(
+        res2 = nodes_mod.features_node(
             {"audio_path": "/tmp/x.wav", "retries": out1["retries"]}
         )
+        out2 = asyncio.run(res2) if inspect.isawaitable(res2) else res2
         assert out2["feature_error"] is None
         assert out2["key"] == "C major"
         assert should_retry({**out2}) == "ok"

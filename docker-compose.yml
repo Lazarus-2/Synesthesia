@@ -1,5 +1,3 @@
-version: '3.8'
-
 services:
   mongodb:
     image: mongo:6.0
@@ -8,6 +6,8 @@ services:
     volumes:
       - mongodb_data:/data/db
     restart: unless-stopped
+    security_opt:
+      - "no-new-privileges:true"
     command: ["--replSet", "rs0", "--bind_ip_all", "--port", "27017"]
 
   mongodb-setup:
@@ -15,6 +15,8 @@ services:
     depends_on:
       - mongodb
     restart: "no"
+    security_opt:
+      - "no-new-privileges:true"
     command: >
       bash -c "
         sleep 5;
@@ -28,6 +30,8 @@ services:
     volumes:
       - redis_data:/data
     restart: unless-stopped
+    security_opt:
+      - "no-new-privileges:true"
     command: redis-server --save 60 1 --loglevel warning
 
   api:
@@ -36,10 +40,6 @@ services:
       target: runtime-api
     ports:
       - "8001:8001"
-    # --timeout-graceful-shutdown lets uvicorn finish in-flight requests
-    # (including SSE streams) before exiting. Pairs with stop_grace_period
-    # below so docker stop / orchestrator drain sequences don't sever
-    # connections mid-response.
     command:
       - "uvicorn"
       - "backend.main:app"
@@ -50,13 +50,22 @@ services:
       - "--timeout-graceful-shutdown"
       - "120"
     environment:
+      - DATABASE_BACKEND=mongodb
       - MONGO_URI=mongodb://mongodb:27017/synesthesia?replicaSet=rs0
       - REDIS_URL=redis://redis:6379/0
+      - MPLCONFIGDIR=/tmp/matplotlib
+      - TORCH_HOME=/tmp/torch
+      - HF_HOME=/tmp/hf
     depends_on:
       - mongodb
       - redis
     env_file:
       - .env
+    read_only: true
+    security_opt:
+      - "no-new-privileges:true"
+    tmpfs:
+      - /tmp
     volumes:
       - ./storage:/app/storage
     healthcheck:
@@ -67,24 +76,71 @@ services:
       start_period: 20s
     stop_grace_period: 130s
 
-  worker:
+  worker-ml:
     build:
       context: .
       target: runtime-worker
-    # CMD in the runtime-worker stage already runs taskiq; no override needed.
+    command:
+      - "taskiq"
+      - "worker"
+      - "backend.worker:ml_broker"
+      - "backend.tasks"
+      - "--workers"
+      - "2"
+      - "--max-async-tasks"
+      - "2"
     environment:
+      - DATABASE_BACKEND=mongodb
       - MONGO_URI=mongodb://mongodb:27017/synesthesia?replicaSet=rs0
       - REDIS_URL=redis://redis:6379/0
+      - MPLCONFIGDIR=/tmp/matplotlib
+      - TORCH_HOME=/tmp/torch
+      - HF_HOME=/tmp/hf
     depends_on:
       - mongodb
       - redis
     env_file:
       - .env
+    read_only: true
+    security_opt:
+      - "no-new-privileges:true"
+    tmpfs:
+      - /tmp
     volumes:
       - ./storage:/app/storage
-    # An analysis run can take 60–120s; give Taskiq room to finish in-flight
-    # jobs before docker SIGKILLs the container.
     stop_grace_period: 130s
+
+  worker-general:
+    build:
+      context: .
+      target: runtime-worker
+    command:
+      - "taskiq"
+      - "worker"
+      - "backend.worker:general_broker"
+      - "backend.tasks"
+      - "--workers"
+      - "4"
+      - "--max-async-tasks"
+      - "16"
+    environment:
+      - DATABASE_BACKEND=mongodb
+      - MONGO_URI=mongodb://mongodb:27017/synesthesia?replicaSet=rs0
+      - REDIS_URL=redis://redis:6379/0
+      - MPLCONFIGDIR=/tmp/matplotlib
+    depends_on:
+      - mongodb
+      - redis
+    env_file:
+      - .env
+    read_only: true
+    security_opt:
+      - "no-new-privileges:true"
+    tmpfs:
+      - /tmp
+    volumes:
+      - ./storage:/app/storage
+    stop_grace_period: 60s
 
 volumes:
   mongodb_data:

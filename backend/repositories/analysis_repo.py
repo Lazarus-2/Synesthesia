@@ -30,6 +30,57 @@ class AnalysisRepo:
         """
         return await self._coll.find_one({"_id": job_id})
 
+    async def get_owner_id(self, job_id: str) -> tuple[bool, str | None]:
+        """Return ``(exists, user_id)`` using a lightweight projection."""
+        doc = await self._coll.find_one({"_id": job_id}, {"user_id": 1})
+        if doc is None:
+            return False, None
+        return True, doc.get("user_id")
+
+    async def get_by_file_hash(
+        self, file_hash: str, analyzer_version: str | None = None
+    ) -> dict[str, Any] | None:
+        """Find cached analysis by file hash and optional analyzer version."""
+        query: dict[str, Any] = {"file_hash": file_hash}
+        if analyzer_version is not None:
+            query["analyzer_version"] = analyzer_version
+        return await self._coll.find_one(query)
+
+    async def list_by_user(
+        self,
+        user_id: str | None,
+        limit: int = 50,
+        offset: int = 0,
+        projection: dict[str, Any] | None = None,
+    ) -> list[dict[str, Any]]:
+        query: dict[str, Any] = {"user_id": user_id}
+        cursor = (
+            self._coll.find(query, projection)
+            .sort("created_at", -1)
+            .skip(offset)
+            .limit(limit)
+        )
+        docs: list[dict[str, Any]] = []
+        async for doc in cursor:
+            docs.append(doc)
+        return docs
+
+    async def count_by_user(self, user_id: str | None) -> int:
+        return int(await self._coll.count_documents({"user_id": user_id}))
+
+    async def list_by_ids(
+        self,
+        job_ids: list[str],
+        projection: dict[str, Any] | None = None,
+    ) -> list[dict[str, Any]]:
+        if not job_ids:
+            return []
+        cursor = self._coll.find({"_id": {"$in": job_ids}}, projection)
+        docs: list[dict[str, Any]] = []
+        async for doc in cursor:
+            docs.append(doc)
+        return docs
+
     async def resolve_readable(
         self, job_id: str, requester_user_id: str | None
     ) -> dict[str, Any] | None:
@@ -38,8 +89,7 @@ class AnalysisRepo:
         The single ownership rule for every analysis-keyed media/read endpoint:
 
         - missing doc -> ``None`` (caller returns 404);
-        - anonymous doc (``user_id is None``) -> readable by anyone, incl.
-          token-less callers and the public ``/share`` flow;
+        - anonymous doc (``user_id is None``) or explicitly ``is_public=True`` -> readable by anyone;
         - owned doc -> readable only when ``requester_user_id`` matches the
           owner; any mismatch (or anonymous requester) -> ``None``.
 
@@ -50,8 +100,8 @@ class AnalysisRepo:
         if doc is None:
             return None
         owner = doc.get("user_id")
-        if owner is None:
-            return doc  # anonymous / public — preserves anon + /share
+        if owner is None or doc.get("is_public") is True:
+            return doc  # anonymous / explicitly public — preserves anon + /share
         if requester_user_id is not None and requester_user_id == owner:
             return doc
         return None

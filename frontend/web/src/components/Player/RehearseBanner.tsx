@@ -1,6 +1,7 @@
 "use client";
 
 import React from "react";
+import { ListMusic, SkipForward } from "lucide-react";
 import { useRehearseStore } from "../../store/useRehearseStore";
 import { useAnalysisStore } from "../../store/useAnalysisStore";
 import { usePlayerStore } from "../../store/usePlayerStore";
@@ -46,12 +47,7 @@ export const RehearseBanner: React.FC = () => {
   return (
     <div className="flex items-center justify-between gap-3 px-4 py-2 mb-3 rounded-lg glass-panel border border-primary/30 bg-primary/5">
       <div className="flex items-center gap-2 min-w-0">
-        <span
-          className="material-symbols-outlined text-primary text-lg shrink-0"
-          style={{ fontVariationSettings: "'FILL' 1" }}
-        >
-          queue_music
-        </span>
+        <ListMusic className="w-4 h-4 text-primary shrink-0" aria-hidden="true" />
         <span className="text-sm font-semibold text-on-surface truncate">
           Rehearsing {index + 1}/{queue.length}
         </span>
@@ -65,9 +61,7 @@ export const RehearseBanner: React.FC = () => {
           aria-label="Next song"
         >
           Next song
-          <span className="material-symbols-outlined text-base" style={{ fontVariationSettings: "'FILL' 1" }}>
-            skip_next
-          </span>
+          <SkipForward className="w-4 h-4" aria-hidden="true" />
         </button>
         <button
           type="button"

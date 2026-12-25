@@ -1,11 +1,10 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import React, { Suspense } from "react";
+import React from "react";
 import { render, screen, fireEvent, waitFor, cleanup } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import HomeClient from "../../app/HomeClient";
 import { ChordTimeline } from "../../components/Analysis/ChordTimeline";
 import { PianoDiagram } from "../../components/Player/PianoDiagram";
-import { StemMixer } from "../../components/Player/StemMixer";
 import { AuraRing } from "../../components/Synesthesia/AuraRing";
 import { ChatPanel } from "../../components/Chat/ChatPanel";
 import { ErrorBoundary } from "../../components/ErrorBoundary";
@@ -26,17 +25,12 @@ import {
   calculateSyllableHold,
 } from "./helpers/mockBrowserPrimitives";
 import {
-  getChordColor,
   SCRIABIN_COLORS,
-  transposeChord,
-  hexToRgb,
-  getRelativeLuminance,
   computeContrastRatio,
   getAccessibleBorderColor,
-  ensureBorderContrast,
 } from "../../lib/music";
 import { offlineDb, SynesthesiaOfflineDB } from "../../lib/storage/db";
-import type { SongAnalysis, ChordEvent, RomanEntry } from "../../types";
+import type { SongAnalysis, ChordEvent } from "../../types";
 
 // ============================================================================
 // Standard Mock Analysis Fixture

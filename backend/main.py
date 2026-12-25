@@ -31,10 +31,11 @@ from fastapi import (
 )
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.params import Depends as DependsParam
 from fastapi.responses import JSONResponse
+from fastapi.routing import APIRoute
 from pydantic import BaseModel
 from slowapi.errors import RateLimitExceeded
-from slowapi.util import get_remote_address
 from sse_starlette.sse import EventSourceResponse, ServerSentEvent
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
@@ -85,36 +86,30 @@ def _is_audio_magic(head: bytes) -> bool:
 
 import taskiq_fastapi
 
-from backend.api_common import _enforce_owned_read, _reject_job_id_traversal  # noqa: F401
+from backend.api_common import _enforce_owned_read
 from backend.auth import UserPrincipal, current_user, require_user
-from backend.chains.aura_agent import run_aura, stream_aura
+from backend.chains.aura_agent import get_scaffolding_state, run_aura, stream_aura
 from backend.chains.aura_tools import current_user_id
 from backend.config import ANALYZER_VERSION, get_settings
-from backend.database import get_mongodb
+from backend.database import close_db, get_mongodb, init_db
 from backend.models import SongAnalysisModel
-from backend.ratelimit import limiter
-from backend.repositories import AnalysisRepo, ChatSessionRepo, UserRepo
-from backend.routers.auth import login, signup  # noqa: F401  (re-export: test coupling)
+from backend.ratelimit import get_client_ip, limiter
+from backend.repositories import (
+    get_analysis_repo,
+    get_chat_session_repo,
+    get_user_repo,
+)
+from backend.routers.analytics import router as analytics_router
 from backend.routers.auth import router as auth_router
 from backend.routers.collections import router as collections_router
 from backend.routers.health import router as health_router
+from backend.routers.jam import handle_webtransport_scope, shutdown_yjs_servers
 from backend.routers.jam import router as jam_router
 from backend.routers.library import router as library_router
-from backend.routers.media import (  # noqa: F401  (re-export: test coupling)
-    export_midi,
-    serve_audio,
-    serve_stem,
-)
 from backend.routers.media import router as media_router
 from backend.routers.search_lyrics import router as search_lyrics_router
 from backend.routers.share import router as share_router
 from backend.routers.theory import router as theory_router
-from backend.routers.user import (  # noqa: F401  (re-export: test coupling)
-    create_or_update_user,
-    get_user_preferences,
-    get_user_profile,
-    update_user_preferences,
-)
 from backend.routers.user import router as user_router
 from backend.schemas import (
     AnalyzeResponse,
@@ -122,13 +117,13 @@ from backend.schemas import (
     ChatResponse,
     SongAnalysis,
 )
-from backend.services.cache import cache  # noqa: F401  (re-export: tests patch backend.main.cache)
+from backend.services.cache import cache
 from backend.services.job_store import (
     DEFAULT_HEARTBEAT_TIMEOUT_S,
     get_job_store,
 )
+from backend.services.orchestrator import TaskiqOrchestrator, get_orchestrator
 from backend.services.token_budget import check_and_consume
-from backend.tasks import run_analysis_pipeline  # noqa: F401
 from backend.worker import broker
 
 # The worker entrypoint imports backend.tasks (not backend.main), so the
@@ -141,8 +136,6 @@ taskiq_fastapi.init(broker, "backend.main:app")
 @asynccontextmanager
 async def lifespan(application: FastAPI):
     """Startup/shutdown lifecycle — replaces deprecated @app.on_event."""
-    # Structured JSON logs as the very first thing so subsequent startup
-    # messages land in the same format.
     from backend.observability.logging_config import configure_logging
     from backend.observability.sentry import init_sentry
     from backend.observability.tracing import configure_tracing
@@ -150,19 +143,21 @@ async def lifespan(application: FastAPI):
     configure_logging()
     init_sentry()  # opt-in; no-op unless SENTRY_DSN is set
     configure_tracing()
-    if not broker.is_worker_process:
-        await broker.startup()
-    from backend.database import close_mongodb, init_mongodb
 
-    await init_mongodb()
+    orchestrator = get_orchestrator()
+    use_taskiq_broker = isinstance(orchestrator, TaskiqOrchestrator)
+    if use_taskiq_broker and not broker.is_worker_process:
+        await broker.startup()
+
+    await init_db()
     try:
         yield
     finally:
-        await close_mongodb()
-        if not broker.is_worker_process:
+        await shutdown_yjs_servers()
+        await orchestrator.shutdown()
+        await close_db()
+        if use_taskiq_broker and not broker.is_worker_process:
             await broker.shutdown()
-        # Fix 1: close the redis.asyncio connection pool on shutdown so we
-        # don't leak sockets on SIGTERM / hot-reload.
         from backend.services.cache import cache as _cache
 
         if _cache.redis_client is not None:
@@ -170,6 +165,10 @@ async def lifespan(application: FastAPI):
 
 
 app = FastAPI(title="Synesthesia API", version="0.1.0", lifespan=lifespan)
+
+# Populated at router mount time when allow_legacy_root_routes=True so the HTTP
+# middleware emits RFC Deprecation headers only on unprefixed legacy routes.
+_LEGACY_ROUTE_PATHS: set[str] = set()
 
 app.add_middleware(
     CORSMiddleware,
@@ -199,6 +198,18 @@ async def security_headers(request: Request, call_next):
     csp = get_settings().content_security_policy
     if csp:
         response.headers.setdefault("Content-Security-Policy", csp)
+    route = request.scope.get("route")
+    route_path = getattr(route, "path", None)
+    if (
+        route_path
+        and route_path in _LEGACY_ROUTE_PATHS
+        and not request.url.path.startswith("/api/v1/")
+        and request.url.path != "/api/v1"
+    ):
+        response.headers.setdefault("Deprecation", "true")
+        response.headers.setdefault(
+            "Link", f'</api/v1{request.url.path}>; rel="successor-version"'
+        )
     return response
 
 
@@ -316,36 +327,27 @@ def _chat_rate_limit_key(request: Request) -> str:
                 return f"user:{principal.user_id}"
         except Exception:
             pass
-    return get_remote_address(request)
+    return get_client_ip(request)
 
 
 async def _resolve_session(
-    repo: ChatSessionRepo, db, session_id: str | None, user_id: str
+    repo: Any, session_id: str | None, user_id: str
 ) -> tuple[str, list[dict], bool]:
     """Return ``(session_id, history, session_is_new)``.
 
-    M5: single ``find_one({"_id": session_id})`` — avoids the two-roundtrip
-    ``get_owned_session`` + ``_session_exists`` pattern while preserving the
-    same 403-on-foreign vs adopt-unknown-as-new semantics.
-
-    If ``session_id`` is None a fresh UUID is minted (always "new").
+    Uses ``repo.get_owner_id`` so both MongoDB and SQLite WAL backends resolve
+    ownership cleanly without leaking another user's session.
     """
     from backend.config import get_settings as _gs
 
     if not session_id:
         return str(uuid.uuid4()), [], True
 
-    # Project only user_id — history is fetched separately via recent_turns
-    # ($slice); without this we'd transfer the entire ever-growing messages array
-    # on every turn just to read the owner.
-    doc = await db.chat_sessions.find_one({"_id": session_id}, {"user_id": 1})
-    if doc is None:
-        # Never-seen id — adopt it as a fresh server-owned session.
+    exists, owner_id = await repo.get_owner_id(session_id)
+    if not exists:
         return session_id, [], True
-    if doc.get("user_id") != user_id:
-        # Exists but belongs to a different user.
+    if owner_id != user_id and not (owner_id is None and user_id == "anonymous"):
         raise HTTPException(status_code=403, detail="Session not found")
-    # Owned by caller — retrieve the windowed history.
     settings = _gs()
     history = await repo.recent_turns(session_id, settings.chat_history_turns)
     return session_id, history, False
@@ -483,8 +485,8 @@ async def analyze(
             # Deduplication check — keyed on (file_hash, analyzer_version) so a
             # re-upload after a pipeline upgrade re-analyzes instead of serving
             # the stale older-pipeline result forever (DEDUP-VER, Phase 4 G5).
-            existing = await db.song_analyses.find_one(
-                {"file_hash": digest, "analyzer_version": ANALYZER_VERSION}
+            existing = await get_analysis_repo(db).get_by_file_hash(
+                digest, ANALYZER_VERSION
             )
             if existing:
                 dest_path.unlink(missing_ok=True)
@@ -512,14 +514,14 @@ async def analyze(
     )
     await get_job_store().cache_response(job_id, response.model_dump_json())
 
-    await run_analysis_pipeline.kiq(
-        job_id,
-        youtube_url,
-        audio_path,
-        instrument,
-        difficulty,
-        user_id,
-        file_hash_val if file else None,
+    await get_orchestrator().enqueue_analysis(
+        job_id=job_id,
+        youtube_url=youtube_url,
+        audio_path=audio_path,
+        instrument=instrument,
+        difficulty=difficulty,
+        user_id=user_id,
+        file_hash=file_hash_val if file else None,
     )
 
     return response
@@ -534,7 +536,7 @@ async def get_analysis(
     principal: Annotated[UserPrincipal | None, Depends(current_user)] = None,
     db=Depends(get_mongodb),
 ) -> AnalyzeResponse:
-    """Retrieves the current status or completed result of a song analysis job from MongoDB.
+    """Retrieves the current status or completed result of a song analysis job.
 
     Pass ``?instrument=guitar`` (etc.) to receive the matching instrument guide;
     omitting it returns no guide rather than an arbitrary one.
@@ -544,8 +546,10 @@ async def get_analysis(
     so the cache fast-path is preserved unchanged for anonymous deployments,
     and ownership is enforced *before* the cache can leak an owned payload.
     """
+    if isinstance(db, DependsParam):
+        db = None
     job_store = get_job_store()
-    repo = AnalysisRepo(db)
+    repo = get_analysis_repo(db)
 
     # Security (REM-01): resolve readability across both authenticated and anonymous
     # callers BEFORE consulting cache or returning data. Owned docs return 404 to
@@ -656,11 +660,12 @@ async def cancel_job(
     db=Depends(get_mongodb),
 ):
     """Cooperatively cancel an in-flight analysis job."""
+    if isinstance(db, DependsParam):
+        db = None
     await _enforce_owned_read(job_id, principal, db, allow_missing=True)
-    from backend.services.cancellation import broadcast_cancellation
 
     job_store = get_job_store()
-    await broadcast_cancellation(job_id)
+    await get_orchestrator().cancel_job(job_id)
     cancel_payload = {
         "status": "cancelled",
         "percent": 0,
@@ -690,6 +695,8 @@ async def get_analysis_progress(
         Subscribes directly to ``job:progress:{job_id}``, eliminating the
         polling sleep loop and emitting milestones with sub-millisecond latency.
     """
+    if isinstance(db, DependsParam):
+        db = None
     await _enforce_owned_read(job_id, principal, db, allow_missing=True)
     job_store = get_job_store()
 
@@ -916,6 +923,41 @@ async def get_analysis_progress(
     )
 
 
+def _aura_kwargs_for_fn(
+    fn: Any,
+    *,
+    message: str,
+    history: list[dict],
+    analysis: dict | None,
+    profile: dict | None,
+    tutor_mode: bool,
+    session_id: str,
+    scaffolding_state: dict[str, Any] | None,
+    llm_provider: str | None,
+) -> dict[str, Any]:
+    """Build kwargs accepted by *fn* while staying compatible with 5-arg test mocks."""
+    kwargs: dict[str, Any] = {
+        "message": message,
+        "history": history,
+        "analysis": analysis,
+        "profile": profile,
+        "tutor_mode": tutor_mode,
+    }
+    try:
+        params = inspect.signature(fn).parameters
+        has_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+    except (TypeError, ValueError):
+        return kwargs
+
+    if has_var_kw or "session_id" in params:
+        kwargs["session_id"] = session_id
+    if has_var_kw or "scaffolding_state" in params:
+        kwargs["scaffolding_state"] = scaffolding_state
+    if (has_var_kw or "llm_provider" in params) and llm_provider is not None:
+        kwargs["llm_provider"] = llm_provider
+    return kwargs
+
+
 @router.post("/chat", response_model=ChatResponse)
 @limiter.limit(lambda: get_settings().chat_rate_limit, key_func=_chat_rate_limit_key)
 async def chat(
@@ -930,31 +972,29 @@ async def chat(
     over-budget turns refuse before the model."""
     user_id = principal.user_id if principal is not None else "anonymous"
     settings = get_settings()
+    tutor_mode = payload.tutor_mode or settings.chat_tutor_default
 
-    # 1. Resolve a server-owned session id (generate if absent; ownership-check
-    #    if supplied). Degrade to no-history on Mongo errors rather than 500.
-    # M5: single-query path via _resolve_session.
     history: list[dict] = []
     analysis: dict | None = None
-    mongo_ok = True
+    loaded_scaffolding: dict[str, Any] | None = None
+    db_ok = True
     session_id = payload.session_id
-    repo = ChatSessionRepo(db)
+    repo = get_chat_session_repo(db)
     try:
         session_id, history, _ = await _resolve_session(
-            repo, db, session_id, user_id
+            repo, session_id, user_id
         )
+        if tutor_mode:
+            loaded_scaffolding = await repo.get_scaffolding_state(session_id, topic="general")
         if payload.analysis_job_id:
-            # I1: drop the public get() fallback — never expose another user's
-            # analysis.  If the caller doesn't own the job, analysis stays None
-            # and the agent uses its no-song-loaded path.
-            analysis = await AnalysisRepo(db).get_owned(
+            analysis = await get_analysis_repo(db).get_owned(
                 payload.analysis_job_id, user_id
             )
     except HTTPException:
         raise
     except Exception:
-        logger.warning("chat: Mongo unavailable; degrading to no-history", exc_info=True)
-        mongo_ok = False
+        logger.warning("chat: DB unavailable; degrading to no-history", exc_info=True)
+        db_ok = False
         if not session_id:
             session_id = str(uuid.uuid4())
 
@@ -970,9 +1010,9 @@ async def chat(
 
     # 3. Personalization profile (best-effort).
     profile: dict | None = None
-    if mongo_ok:
+    if db_ok:
         try:
-            profile = await UserRepo(db).get(user_id)
+            profile = await get_user_repo(db).get(user_id)
         except Exception:
             profile = None
 
@@ -981,21 +1021,31 @@ async def chat(
     #    analysis-reading tools enforce per-user ownership (Group B IDOR fix).
     token = current_user_id.set(user_id)
     try:
-        reply = await run_aura(
+        aura_kwargs = _aura_kwargs_for_fn(
+            run_aura,
             message=payload.message,
             history=history,
             analysis=analysis,
             profile=profile,
-            tutor_mode=payload.tutor_mode or settings.chat_tutor_default,
+            tutor_mode=tutor_mode,
+            session_id=session_id,
+            scaffolding_state=loaded_scaffolding,
+            llm_provider=payload.llm_provider,
         )
+        reply = await run_aura(**aura_kwargs)
     finally:
         current_user_id.reset(token)
 
-    # 5. Persist both turns (best-effort; never fail the response on a write).
-    if mongo_ok:
+    # 5. Persist turns + updated Bloom ScaffoldingState (best-effort).
+    if db_ok:
         try:
             await repo.append_turn(session_id, "user", payload.message, user_id=user_id)
             await repo.append_turn(session_id, "assistant", reply, user_id=user_id)
+            if tutor_mode:
+                updated_scaff = get_scaffolding_state(session_id, "general").to_dict()
+                await repo.save_scaffolding_state(
+                    session_id, updated_scaff, user_id=user_id, topic="general"
+                )
         except Exception:
             logger.warning("chat: failed to persist turns", exc_info=True)
 
@@ -1011,32 +1061,33 @@ async def chat_stream(
     db=Depends(get_mongodb),
 ):
     """Grounded AURA chat (SSE). Same resolution as /chat (anonymous-allowed
-    when require_auth=False); streams context/tool/chunk/done/error frames
-    from stream_aura via EventSourceResponse (client-disconnect + keepalive)."""
+    when require_auth=False); streams context/scaffolding/tool/chunk/done/error
+    frames from stream_aura via EventSourceResponse."""
     user_id = principal.user_id if principal is not None else "anonymous"
     settings = get_settings()
+    tutor_mode = payload.tutor_mode or settings.chat_tutor_default
 
     history: list[dict] = []
     analysis: dict | None = None
-    mongo_ok = True
+    loaded_scaffolding: dict[str, Any] | None = None
+    db_ok = True
     session_id = payload.session_id
-    repo = ChatSessionRepo(db)
+    repo = get_chat_session_repo(db)
     try:
-        # M5: single-query path via _resolve_session.
         session_id, history, _ = await _resolve_session(
-            repo, db, session_id, user_id
+            repo, session_id, user_id
         )
+        if tutor_mode:
+            loaded_scaffolding = await repo.get_scaffolding_state(session_id, topic="general")
         if payload.analysis_job_id:
-            # I1: drop the public get() fallback — never expose another user's
-            # analysis.  If the caller doesn't own the job, analysis stays None.
-            analysis = await AnalysisRepo(db).get_owned(
+            analysis = await get_analysis_repo(db).get_owned(
                 payload.analysis_job_id, user_id
             )
     except HTTPException:
         raise
     except Exception:
-        logger.warning("chat/stream: Mongo unavailable; degrading", exc_info=True)
-        mongo_ok = False
+        logger.warning("chat/stream: DB unavailable; degrading", exc_info=True)
+        db_ok = False
         if not session_id:
             session_id = str(uuid.uuid4())
 
@@ -1056,17 +1107,15 @@ async def chat_stream(
         )
 
     profile: dict | None = None
-    if mongo_ok:
+    if db_ok:
         try:
-            profile = await UserRepo(db).get(user_id)
+            profile = await get_user_repo(db).get(user_id)
         except Exception:
             profile = None
 
-    tutor_mode = payload.tutor_mode or settings.chat_tutor_default
-
     # I2: persist the user turn BEFORE streaming starts — it's known now and
     # must survive even a mid-stream error.
-    if mongo_ok:
+    if db_ok:
         try:
             await repo.append_turn(session_id, "user", payload.message, user_id=user_id)
         except Exception:
@@ -1074,16 +1123,28 @@ async def chat_stream(
 
     async def event_generator():
         assistant_text_parts: list[str] = []
-        # Set the ownership contextvar inside the generator task (Group B IDOR fix).
+        emitted_scaffolding: dict[str, Any] | None = None
         _token = current_user_id.set(user_id)
         try:
-            async for frame in stream_aura(
+            aura_kwargs = _aura_kwargs_for_fn(
+                stream_aura,
                 message=payload.message,
                 history=history,
                 analysis=analysis,
                 profile=profile,
                 tutor_mode=tutor_mode,
-            ):
+                session_id=session_id,
+                scaffolding_state=loaded_scaffolding,
+                llm_provider=payload.llm_provider,
+            )
+            async for frame in stream_aura(**aura_kwargs):
+                if frame.event == "scaffolding":
+                    try:
+                        parsed_scaff = json.loads(frame.data)
+                        if isinstance(parsed_scaff, dict):
+                            emitted_scaffolding = parsed_scaff
+                    except (json.JSONDecodeError, TypeError):
+                        pass
                 # Accumulate assistant text from chunk frames for persistence.
                 if frame.event == "chunk":
                     try:
@@ -1102,10 +1163,8 @@ async def chat_stream(
                     continue
                 yield frame
         except Exception:
-            # I2: persist whatever partial assistant text accumulated before
-            # re-raising the error frame, so mid-stream failures don't lose turns.
             logger.exception("chat/stream: aura stream failed")
-            if mongo_ok:
+            if db_ok:
                 partial = "".join(assistant_text_parts)
                 try:
                     await repo.append_turn(
@@ -1123,11 +1182,18 @@ async def chat_stream(
             return
         finally:
             current_user_id.reset(_token)
-        # Persist the assistant turn once the stream drains cleanly.
-        if mongo_ok:
+        # Persist the assistant turn + updated ScaffoldingState once drained cleanly.
+        if db_ok:
             reply = "".join(assistant_text_parts)
             try:
                 await repo.append_turn(session_id, "assistant", reply, user_id=user_id)
+                if tutor_mode:
+                    scaff_to_save = emitted_scaffolding or get_scaffolding_state(
+                        session_id, "general"
+                    ).to_dict()
+                    await repo.save_scaffolding_state(
+                        session_id, scaff_to_save, user_id=user_id, topic="general"
+                    )
             except Exception:
                 logger.warning("chat/stream: failed to persist assistant turn", exc_info=True)
 
@@ -1146,9 +1212,7 @@ async def get_chat_history(
 ):
     """Owner-only chat history. Returns 404 (not 403) for a session the caller
     doesn't own so we don't confirm the existence of someone else's session."""
-    repo = ChatSessionRepo(db)
-    # I3: verify ownership first (cheap _id+user_id query), then use the
-    # windowed repo read — never pulls the full messages array.
+    repo = get_chat_session_repo(db)
     owned = await repo.get_owned_session(session_id, principal.user_id)
     if owned is None:
         raise HTTPException(status_code=404, detail="Session not found")
@@ -1157,17 +1221,13 @@ async def get_chat_history(
 
 
 # ----------------------------------------------------------------------------
-# Mount the router (Plan 2 D1)
+# Mount the router (Plan 2 D1, REC-ARCH-02, REC-ARCH-04)
 # ----------------------------------------------------------------------------
-# Canonical: every endpoint lives at /api/v1/<path>. We also include the same
-# router at the root so the existing frontend keeps working at unprefixed
-# paths during the transition. Remove the second include once the frontend
-# (or any other client) has migrated to /api/v1.
 app.include_router(router, prefix="/api/v1")
-app.include_router(router)  # legacy alias — remove after frontend migration
+if get_settings().allow_legacy_root_routes:
+    app.include_router(router)  # legacy alias gated by ALLOW_LEGACY_ROOT_ROUTES
+    _LEGACY_ROUTE_PATHS.update(r.path for r in router.routes if isinstance(r, APIRoute))
 
-# Domain routers — each dual-mounted (canonical /api/v1 + legacy root) to
-# match the historical behaviour of the single combined router.
 for _domain_router in (
     theory_router,
     collections_router,
@@ -1178,11 +1238,24 @@ for _domain_router in (
     share_router,
     media_router,
     jam_router,
+    analytics_router,
 ):
     app.include_router(_domain_router, prefix="/api/v1")
-    app.include_router(_domain_router)
+    if get_settings().allow_legacy_root_routes:
+        app.include_router(_domain_router)
+        _LEGACY_ROUTE_PATHS.update(
+            r.path for r in _domain_router.routes if isinstance(r, APIRoute)
+        )
 
 # Health probes are intentionally root-only (no /api/v1 variant) so
 # orchestrators hit a stable, unversioned path.
 app.include_router(health_router)
+
+
+async def asgi_entrypoint(scope: dict[str, Any], receive: Any, send: Any) -> None:
+    """ASGI 3.0 entrypoint dispatching WebTransport scopes alongside FastAPI HTTP/WS."""
+    if scope.get("type") == "webtransport":
+        await handle_webtransport_scope(scope, receive, send)
+        return
+    await app(scope, receive, send)
 

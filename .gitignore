@@ -59,3 +59,6 @@ AGENTS.md
 # Internal docs (architecture notes, research, screenshots — kept local, not pushed)
 docs/
 backend/.venv311/
+
+# Large ONNX weights (>100 MB exceeds GitHub push limit)
+backend/ml/models/htdemucs_fp16weights.onnx

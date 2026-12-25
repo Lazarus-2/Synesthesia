@@ -1,9 +1,22 @@
 "use client";
 
-import React, { useRef, useState, useCallback, useMemo } from "react";
+import React, { useRef, useState, useCallback, useMemo, useEffect } from "react";
 import Link from "next/link";
+import {
+  AudioWaveform,
+  Link2,
+  LogOut,
+  Music,
+  Piano,
+  PlayCircle,
+  Sparkles,
+  Speaker,
+  Upload,
+  User,
+} from "lucide-react";
 import { useAnalysisStore } from "../../store/useAnalysisStore";
 import { usePlayerStore } from "../../store/usePlayerStore";
+import { useAuthStore } from "../../store/useAuthStore";
 import { apiPostForm, ApiError } from "../../lib/apiClient";
 import { useToastStore } from "../../store/useToastStore";
 import type { AnalyzeResponse } from "../../types";
@@ -16,16 +29,13 @@ type Instrument = (typeof INSTRUMENTS)[number];
 type Difficulty = (typeof DIFFICULTIES)[number];
 type InputMode = "upload" | "search";
 
-const INSTRUMENT_ICONS: Record<Instrument, string> = {
-  guitar: "music_note",
-  piano: "piano",
-  ukulele: "graphic_eq",
-  bass: "speaker",
+const INSTRUMENT_ICONS: Record<Instrument, React.ComponentType<{ className?: string }>> = {
+  guitar: Music,
+  piano: Piano,
+  ukulele: AudioWaveform,
+  bass: Speaker,
 };
 
-// Sample analysis cards — IDs must match the seed script
-// (``scripts/seed_samples.py``). Each card links to ``/s/{job_id}`` which
-// renders the read-only share page.
 const SAMPLE_CARDS = [
   {
     id: "sample-blackbird",
@@ -34,7 +44,7 @@ const SAMPLE_CARDS = [
     key: "G Major",
     bpm: "96",
     color: "bg-secondary-container/80",
-    icons: ["piano", "music_note"],
+    icons: [Piano, Music],
   },
   {
     id: "sample-wonderwall",
@@ -43,7 +53,7 @@ const SAMPLE_CARDS = [
     key: "F# Minor",
     bpm: "87",
     color: "bg-secondary-container/80",
-    icons: ["music_note"],
+    icons: [Music],
   },
   {
     id: "sample-creep",
@@ -52,7 +62,7 @@ const SAMPLE_CARDS = [
     key: "G Major",
     bpm: "92",
     color: "bg-secondary-container/80",
-    icons: ["music_note", "speaker"],
+    icons: [Music, Speaker],
   },
 ];
 
@@ -66,6 +76,14 @@ export const UploadModal: React.FC = () => {
   const [difficulty, setDifficulty] = useState<Difficulty>("beginner");
   const { analysis, startProgressStream } = useAnalysisStore();
   const { setAudioFileUrl } = usePlayerStore();
+  const user = useAuthStore((s) => s.user);
+  const token = useAuthStore((s) => s.token);
+  const logout = useAuthStore((s) => s.logout);
+  const loadAuth = useAuthStore((s) => s.loadFromStorage);
+
+  useEffect(() => {
+    loadAuth();
+  }, [loadAuth]);
 
   // Live smart-detect for the URL input — shows a platform badge + ✓/⚠ as
   // the user types so they know whether the backend will accept the URL.
@@ -177,17 +195,45 @@ export const UploadModal: React.FC = () => {
   return (
     <div className="fixed inset-0 z-50 bg-background flex flex-col min-h-screen overflow-y-auto">
       {/* Top Nav */}
-      <nav className="w-full px-16 h-20 flex justify-between items-center border-b border-white/5 bg-surface/30 backdrop-blur-xl shrink-0">
-        <div className="flex items-center gap-2">
-          <span className="material-symbols-outlined text-primary-container text-2xl" style={{ fontVariationSettings: "'FILL' 1" }}>
-            graphic_eq
-          </span>
-          <span className="font-headline text-4xl font-semibold text-primary-container tracking-tight">
+      <nav className="w-full px-4 md:px-16 min-h-20 py-3 flex flex-wrap justify-between items-center gap-3 border-b border-white/5 bg-surface/30 backdrop-blur-xl shrink-0">
+        <div className="flex items-center gap-2 shrink-0">
+          <AudioWaveform className="w-6 h-6 text-primary-container" aria-hidden="true" />
+          <span className="font-headline text-2xl sm:text-4xl font-semibold text-primary-container tracking-tight">
             Synesthesia
           </span>
         </div>
-        <div className="hidden md:flex items-center gap-8">
-          <a href="/library" className="text-on-surface-variant hover:text-primary transition-colors">Library</a>
+        <div className="flex items-center gap-3 sm:gap-6 text-xs sm:text-sm flex-wrap">
+          <Link href="/library" className="text-on-surface-variant hover:text-primary transition-colors">
+            Library
+          </Link>
+          <Link href="/collections" className="text-on-surface-variant hover:text-primary transition-colors">
+            Collections
+          </Link>
+          {token && user ? (
+            <div className="flex items-center gap-2">
+              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-white/5 border border-white/10 text-xs text-on-surface">
+                <User className="w-3.5 h-3.5 text-primary" aria-hidden="true" />
+                <span className="max-w-[90px] truncate">{user.username}</span>
+              </span>
+              <button
+                type="button"
+                onClick={logout}
+                aria-label="Sign out"
+                title="Sign out"
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full glass-panel text-xs text-on-surface-variant hover:text-error"
+              >
+                <LogOut className="w-3.5 h-3.5" aria-hidden="true" />
+                <span className="hidden sm:inline">Sign out</span>
+              </button>
+            </div>
+          ) : (
+            <Link
+              href="/login"
+              className="px-3 py-1 rounded-full glass-panel text-xs font-semibold text-primary hover:border-primary/40 transition-colors"
+            >
+              Sign in
+            </Link>
+          )}
         </div>
       </nav>
 
@@ -208,10 +254,19 @@ export const UploadModal: React.FC = () => {
         <div className="w-full max-w-4xl grid grid-cols-1 md:grid-cols-12 gap-6 mb-16">
           {/* Drag & Drop Area */}
           <div
-            className={`md:col-span-12 glass-panel rounded-xl p-8 md:p-12 border-dashed border-2 transition-colors flex flex-col items-center justify-center text-center cursor-pointer group min-h-[300px] relative overflow-hidden ${
+            role="button"
+            tabIndex={0}
+            aria-label="Upload audio file — drag and drop or press Enter to browse"
+            className={`md:col-span-12 glass-panel rounded-xl p-8 md:p-12 border-dashed border-2 transition-colors flex flex-col items-center justify-center text-center cursor-pointer group min-h-[300px] relative overflow-hidden focus:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
               isDragging ? "border-primary-container/70" : "border-outline/30 hover:border-primary/50"
             }`}
             onClick={() => inputRef.current?.click()}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" || e.key === " ") {
+                e.preventDefault();
+                inputRef.current?.click();
+              }
+            }}
             onDragOver={(e) => { e.preventDefault(); setIsDragging(true); }}
             onDragLeave={() => setIsDragging(false)}
             onDrop={handleDrop}
@@ -224,9 +279,7 @@ export const UploadModal: React.FC = () => {
             </div>
 
             <div className="h-20 w-20 rounded-full glass-panel flex items-center justify-center mb-6 group-hover:scale-110 transition-transform duration-300 relative z-10 shadow-[0_0_30px_rgba(255,181,71,0.15)]">
-              <span className="material-symbols-outlined text-4xl text-primary" style={{ fontVariationSettings: "'FILL' 0" }}>
-                upload_file
-              </span>
+              <Upload className="w-9 h-9 text-primary" aria-hidden="true" />
             </div>
             <h3 className="font-headline text-2xl font-medium text-on-surface mb-2 relative z-10">
               Drag &amp; Drop Audio
@@ -253,9 +306,9 @@ export const UploadModal: React.FC = () => {
           {inputMode === "upload" && (
             <div className="md:col-span-12 glass-panel rounded-xl p-2 flex flex-col sm:flex-row items-center gap-2 glow-focus">
               <div className="flex items-center flex-grow pl-4 py-2 w-full">
-                <span className="material-symbols-outlined text-outline mr-3">link</span>
+                <Link2 className="w-5 h-5 text-outline mr-3 shrink-0" aria-hidden="true" />
                 <input
-                  className="bg-transparent border-none w-full text-on-surface focus:ring-0 focus:outline-none placeholder:text-outline-variant p-0"
+                  className="bg-transparent border-none w-full text-on-surface focus:ring-0 focus:outline-none placeholder:text-outline p-0"
                   placeholder="Paste a YouTube, YouTube Music, or Spotify URL..."
                   type="text"
                   value={youtubeUrl}
@@ -273,7 +326,7 @@ export const UploadModal: React.FC = () => {
                 onClick={handleYoutubeAnalyze}
                 disabled={!youtubeUrl.trim() || detectedPlatform === "unknown"}
               >
-                <span className="material-symbols-outlined text-lg">auto_awesome</span>
+                <Sparkles className="w-4 h-4" aria-hidden="true" />
                 Paste &amp; Analyze
               </button>
             </div>
@@ -307,22 +360,25 @@ export const UploadModal: React.FC = () => {
         {/* Instrument + difficulty chips — now interactive, drive analyze params */}
         <div className="flex flex-wrap items-center justify-center gap-4 mb-24">
           <span className="text-on-surface-variant text-xs uppercase tracking-wider font-medium">Instrument</span>
-          {INSTRUMENTS.map((inst) => (
-            <button
-              key={inst}
-              type="button"
-              className={`flex items-center gap-2 px-4 py-2 rounded-full text-xs font-medium transition-colors uppercase tracking-wider ${
-                instrument === inst
-                  ? "primary-gradient text-on-primary border border-transparent"
-                  : "glass-panel text-on-surface hover:border-primary/30 border border-outline/20"
-              }`}
-              onClick={() => setInstrument(inst)}
-              aria-pressed={instrument === inst}
-            >
-              <span className="material-symbols-outlined text-[16px]">{INSTRUMENT_ICONS[inst]}</span>
-              {inst}
-            </button>
-          ))}
+          {INSTRUMENTS.map((inst) => {
+            const InstIcon = INSTRUMENT_ICONS[inst];
+            return (
+              <button
+                key={inst}
+                type="button"
+                className={`flex items-center gap-2 px-4 py-2 rounded-full text-xs font-medium transition-colors uppercase tracking-wider ${
+                  instrument === inst
+                    ? "primary-gradient text-on-primary border border-transparent"
+                    : "glass-panel text-on-surface hover:border-primary/30 border border-outline/20"
+                }`}
+                onClick={() => setInstrument(inst)}
+                aria-pressed={instrument === inst}
+              >
+                <InstIcon className="w-4 h-4" aria-hidden="true" />
+                {inst}
+              </button>
+            );
+          })}
           <span className="text-on-surface-variant text-xs uppercase tracking-wider font-medium ml-4">Level</span>
           {DIFFICULTIES.map((d) => (
             <button
@@ -369,20 +425,20 @@ export const UploadModal: React.FC = () => {
                   <p className="text-on-surface-variant mb-4">{card.artist}</p>
                   <div className="flex items-center justify-between mt-auto">
                     <div className="flex -space-x-2">
-                      {card.icons.map((ic, i) => (
+                      {card.icons.map((Ic, i) => (
                         <div key={i} className="w-6 h-6 rounded-full bg-surface-container border border-white/10 flex items-center justify-center">
-                          <span className="material-symbols-outlined text-[12px] text-primary">{ic}</span>
+                          <Ic className="w-3 h-3 text-primary" aria-hidden="true" />
                         </div>
                       ))}
                     </div>
-                    <span className="material-symbols-outlined text-on-surface-variant group-hover:text-primary transition-colors">play_circle</span>
+                    <PlayCircle className="w-5 h-5 text-on-surface-variant group-hover:text-primary transition-colors" aria-hidden="true" />
                   </div>
                 </div>
               </Link>
             ))}
           </div>
-          <p className="text-xs text-outline-variant text-center mt-4">
-            First time? Run <code className="font-mono text-on-surface-variant">python scripts/seed_samples.py</code> to populate these samples.
+          <p className="text-xs text-on-surface-variant text-center mt-4">
+            First time? Run <code className="font-mono text-on-surface">python scripts/seed_samples.py</code> to populate these samples.
           </p>
         </div>
       </main>
@@ -393,11 +449,12 @@ export const UploadModal: React.FC = () => {
           <div className="flex flex-col">
             <span className="font-headline text-2xl font-medium text-on-surface mb-2">Synesthesia</span>
             <span className="text-xs text-on-surface-variant font-medium">
-              © 2024 Synesthesia AI · ML-powered chords, key, stems &amp; theory.
+              © 2026 Synesthesia AI · ML-powered chords, key, stems &amp; theory.
             </span>
           </div>
           <div className="flex items-center gap-6">
-            <a href="/library" className="text-xs text-on-surface-variant hover:text-primary-container transition-colors font-medium">Library</a>
+            <Link href="/library" className="text-xs text-on-surface-variant hover:text-primary-container transition-colors font-medium">Library</Link>
+            <Link href="/collections" className="text-xs text-on-surface-variant hover:text-primary-container transition-colors font-medium">Collections</Link>
             <a
               href="https://github.com/spotify/basic-pitch"
               target="_blank"

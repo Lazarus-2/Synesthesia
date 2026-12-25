@@ -15,9 +15,13 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from backend.config import MAX_AUDIO_DURATION_S
 from backend.schemas import SongSection
+
+if TYPE_CHECKING:
+    import numpy as np
 
 logger = logging.getLogger(__name__)
 
@@ -48,7 +52,9 @@ def _label_section(idx: int, label: int, all_labels: list[int]) -> str:
 
 
 def detect_sections(
-    audio_path: str | Path,
+    audio_path: str | Path | None = None,
+    y: np.ndarray | None = None,
+    sr: int | None = None,
     *,
     target_segments: int = 6,
 ) -> list[SongSection]:
@@ -56,7 +62,7 @@ def detect_sections(
 
     Approach: librosa CQT chroma → self-similarity → agglomerative
     boundaries → cluster boundaries by chroma similarity → label by
-    frequency heuristic.
+    frequency heuristic. Accepts either ``audio_path`` or preloaded ``(y, sr)``.
     """
     try:
         import librosa
@@ -66,19 +72,31 @@ def detect_sections(
         return []
 
     try:
-        y, sr = librosa.load(str(audio_path), sr=22050, duration=MAX_AUDIO_DURATION_S)
-        if y.size == 0:
+        if y is not None:
+            y_arr = np.asarray(y, dtype=np.float32)
+            if y_arr.ndim > 1:
+                y_arr = librosa.to_mono(y_arr)
+            sr_val = int(sr or 22050)
+            if sr_val != 22050 and y_arr.size > 0:
+                y_arr = librosa.resample(y_arr, orig_sr=sr_val, target_sr=22050)
+                sr_val = 22050
+        else:
+            if audio_path is None:
+                return []
+            y_arr, sr_raw = librosa.load(str(audio_path), sr=22050, duration=MAX_AUDIO_DURATION_S)
+            sr_val = int(sr_raw)
+        if y_arr.size == 0:
             return []
         # Chroma features at downsampled rate (still musical-meaningful).
-        chroma = librosa.feature.chroma_cqt(y=y, sr=sr, hop_length=2048)
+        chroma = librosa.feature.chroma_cqt(y=y_arr, sr=sr_val, hop_length=2048)
         # Find boundaries via agglomerative segmentation
         bounds = librosa.segment.agglomerative(chroma, k=target_segments)
-        bound_times = librosa.frames_to_time(bounds, sr=sr, hop_length=2048)
+        bound_times = librosa.frames_to_time(bounds, sr=sr_val, hop_length=2048)
         if len(bound_times) < 2:
             return []
         # Build (start, end, mean_chroma) per segment.
         segments: list[tuple[float, float, np.ndarray]] = []
-        end_time = float(len(y) / sr)
+        end_time = float(len(y_arr) / sr_val)
         for i in range(len(bound_times)):
             start = float(bound_times[i])
             end = float(bound_times[i + 1]) if i + 1 < len(bound_times) else end_time
@@ -121,3 +139,6 @@ def detect_sections(
     except Exception as e:
         logger.warning("structure_detection failed for %s: %s", audio_path, e)
         return []
+
+
+detect_structure = detect_sections

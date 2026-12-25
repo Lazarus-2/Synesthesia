@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState } from "react";
+import { Sliders } from "lucide-react";
 import { useAnalysisStore } from "../../store/useAnalysisStore";
 import { usePracticeStore } from "../../store/usePracticeStore";
 import { NOTES, FLAT_TO_SHARP } from "../../lib/music";
@@ -45,7 +46,7 @@ export const TransposePresets: React.FC = () => {
         title="Change key (transpose)"
         className="flex items-center gap-1.5 px-3 py-1.5 rounded-full glass-panel text-xs font-medium text-on-surface-variant hover:text-primary hover:border-primary/30 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary"
       >
-        <span className="material-symbols-outlined text-[18px]">tune</span>
+        <Sliders className="w-4 h-4" aria-hidden="true" />
         Key: <span className="text-on-surface font-semibold">{currentKey}</span>
       </button>
 

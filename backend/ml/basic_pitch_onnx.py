@@ -40,6 +40,7 @@ DEFAULT_ONSET_THRESHOLD = 0.5
 DEFAULT_FRAME_THRESHOLD = 0.3
 DEFAULT_MIN_NOTE_LENGTH_MS = 127.7
 DEFAULT_MIDI_VELOCITY_SCALE = 127
+MIN_MODEL_BYTES = 100_000  # Real tf2onnx Basic Pitch model is 230,444 bytes
 
 OFFICIAL_ONNX_URL = (
     "https://raw.githubusercontent.com/spotify/basic-pitch/main/"
@@ -71,61 +72,6 @@ class MidiTranscriptionResult:
     duration_s: float = 0.0
 
 
-def _generate_fallback_onnx(dest_path: Path) -> None:
-    """Synthesize a valid ONNX model graph if no pre-trained weights are present."""
-    import onnx
-    from onnx import TensorProto, helper
-
-    input_info = helper.make_tensor_value_info(
-        "serving_default_input_2:0", TensorProto.FLOAT, ["batch", AUDIO_N_SAMPLES, 1]
-    )
-    out_notes = helper.make_tensor_value_info(
-        "StatefulPartitionedCall:1", TensorProto.FLOAT, ["batch", 172, 88]
-    )
-    out_onsets = helper.make_tensor_value_info(
-        "StatefulPartitionedCall:2", TensorProto.FLOAT, ["batch", 172, 88]
-    )
-    out_contours = helper.make_tensor_value_info(
-        "StatefulPartitionedCall:0", TensorProto.FLOAT, ["batch", 172, 264]
-    )
-
-    # Simple constant nodes producing zeros
-    zeros_notes = helper.make_node(
-        "Constant",
-        inputs=[],
-        outputs=["StatefulPartitionedCall:1"],
-        value=helper.make_tensor(
-            "const_notes", TensorProto.FLOAT, [1, 172, 88], [0.0] * (172 * 88)
-        ),
-    )
-    zeros_onsets = helper.make_node(
-        "Constant",
-        inputs=[],
-        outputs=["StatefulPartitionedCall:2"],
-        value=helper.make_tensor(
-            "const_onsets", TensorProto.FLOAT, [1, 172, 88], [0.0] * (172 * 88)
-        ),
-    )
-    zeros_contours = helper.make_node(
-        "Constant",
-        inputs=[],
-        outputs=["StatefulPartitionedCall:0"],
-        value=helper.make_tensor(
-            "const_contours", TensorProto.FLOAT, [1, 172, 264], [0.0] * (172 * 264)
-        ),
-    )
-
-    graph_def = helper.make_graph(
-        [zeros_notes, zeros_onsets, zeros_contours],
-        "basic_pitch_fallback",
-        [input_info],
-        [out_notes, out_onsets, out_contours],
-    )
-    model_def = helper.make_model(graph_def, producer_name="synesthesia-basic-pitch")
-    dest_path.parent.mkdir(parents=True, exist_ok=True)
-    onnx.save(model_def, str(dest_path))
-
-
 def _get_inferred_onsets(onsets: np.ndarray, frames: np.ndarray, n_diff: int = 2) -> np.ndarray:
     """Infer onsets from large changes in frame amplitudes."""
     diffs = []
@@ -138,7 +84,7 @@ def _get_inferred_onsets(onsets: np.ndarray, frames: np.ndarray, n_diff: int = 2
     max_fd = float(np.max(frame_diff))
     if max_fd > 0:
         frame_diff = (float(np.max(onsets)) * frame_diff) / max_fd
-    return np.maximum(onsets, frame_diff)
+    return np.asarray(np.maximum(onsets, frame_diff), dtype=frames.dtype)
 
 
 class BasicPitchOnnxEngine:
@@ -150,8 +96,7 @@ class BasicPitchOnnxEngine:
             self.model_path = self._ensure_model(default_path)
         else:
             self.model_path = Path(model_path)
-            if not self.model_path.exists() or self.model_path.stat().st_size < 1000:
-                self.model_path = self._ensure_model(self.model_path)
+            self._validate_model_file(self.model_path)
 
         providers = ["CPUExecutionProvider"]
         available = ort.get_available_providers()
@@ -160,38 +105,65 @@ class BasicPitchOnnxEngine:
         elif "DmlExecutionProvider" in available:
             providers.insert(0, "DmlExecutionProvider")
 
+        self.session: ort.InferenceSession | None = None
         try:
-            self.session = ort.InferenceSession(str(self.model_path), providers=providers)
+            session = ort.InferenceSession(str(self.model_path), providers=providers)
+            self._validate_session_io(session)
+            self.session = session
             logger.info(
                 "Initialized BasicPitchOnnxEngine with model %s on providers %s",
                 self.model_path,
                 providers,
             )
+        except ModelInferenceError:
+            raise
         except Exception as e:
             raise ModelInferenceError(f"Failed to initialize ONNX session for {self.model_path}: {e}") from e
 
+    @staticmethod
+    def _validate_model_file(model_path: Path) -> None:
+        """Verify that the ONNX model file exists and meets the genuine weight size floor."""
+        if not model_path.exists() or not model_path.is_file():
+            raise ModelInferenceError(f"Basic Pitch ONNX model not found at {model_path}")
+        size = model_path.stat().st_size
+        if size < MIN_MODEL_BYTES:
+            raise ModelInferenceError(
+                f"Basic Pitch ONNX model at {model_path} is invalid/truncated "
+                f"({size} bytes < {MIN_MODEL_BYTES} bytes minimum)."
+            )
+
+    @staticmethod
+    def _validate_session_io(session: ort.InferenceSession) -> None:
+        """Verify ONNX graph inputs/outputs match Basic Pitch ICASSP 2022 schema."""
+        inputs = session.get_inputs()
+        outputs = session.get_outputs()
+        if len(inputs) != 1 or len(outputs) < 3:
+            raise ModelInferenceError(
+                f"Invalid Basic Pitch ONNX schema: expected 1 input and >=3 outputs, "
+                f"got {len(inputs)} inputs and {len(outputs)} outputs."
+            )
+        in_shape = inputs[0].shape
+        if len(in_shape) != 3 or (in_shape[1] not in (AUDIO_N_SAMPLES, None) and isinstance(in_shape[1], int)):
+            raise ModelInferenceError(f"Unexpected Basic Pitch ONNX input shape: {in_shape}")
+        output_dims = {o.shape[-1] for o in outputs if len(o.shape) == 3}
+        if not {88, 264}.issubset(output_dims):
+            raise ModelInferenceError(f"Unexpected Basic Pitch ONNX output shapes: {[o.shape for o in outputs]}")
+
     def _ensure_model(self, dest_path: Path) -> Path:
-        if dest_path.exists() and dest_path.stat().st_size > 1000:
+        if dest_path.exists() and dest_path.is_file() and dest_path.stat().st_size >= MIN_MODEL_BYTES:
             return dest_path
 
         dest_path.parent.mkdir(parents=True, exist_ok=True)
         try:
             logger.info("Downloading official Basic Pitch ONNX model from %s...", OFFICIAL_ONNX_URL)
             urllib.request.urlretrieve(OFFICIAL_ONNX_URL, dest_path)
-            if dest_path.exists() and dest_path.stat().st_size > 1000:
-                logger.info("Successfully downloaded Basic Pitch model (%d bytes)", dest_path.stat().st_size)
-                return dest_path
-        except Exception as dl_err:
-            logger.warning("Could not download Basic Pitch ONNX model: %s. Generating fallback...", dl_err)
-
-        try:
-            _generate_fallback_onnx(dest_path)
-            logger.info("Generated synthetic fallback ONNX model at %s", dest_path)
+            self._validate_model_file(dest_path)
+            logger.info("Successfully downloaded Basic Pitch model (%d bytes)", dest_path.stat().st_size)
             return dest_path
-        except Exception as synth_err:
+        except Exception as dl_err:
             raise ModelInferenceError(
-                f"Basic Pitch model missing at {dest_path} and fallback generation failed: {synth_err}"
-            ) from synth_err
+                f"Basic Pitch model missing/invalid at {dest_path} and download failed: {dl_err}"
+            ) from dl_err
 
     def _window_audio(
         self, audio: np.ndarray, hop_size: int
@@ -240,6 +212,9 @@ class BasicPitchOnnxEngine:
             - 'onset': (n_frames, 88)
             - 'contour': (n_frames, 264)
         """
+        if self.session is None:
+            raise ModelInferenceError("Basic Pitch ONNX session is uninitialized.")
+
         n_overlapping_frames = DEFAULT_OVERLAPPING_FRAMES
         overlap_len = n_overlapping_frames * FFT_HOP
         hop_size = AUDIO_N_SAMPLES - overlap_len
@@ -321,7 +296,9 @@ class BasicPitchOnnxEngine:
         raw_notes: list[tuple[int, int, int, float]] = []
 
         energy_tol = 11
-        for start_idx, freq_idx in zip(time_indices, freq_indices):
+        for s_raw, f_raw in zip(time_indices, freq_indices):
+            start_idx = int(s_raw)
+            freq_idx = int(f_raw)
             if start_idx >= n_frames - 1:
                 continue
 
@@ -352,7 +329,9 @@ class BasicPitchOnnxEngine:
         if melodia_trick:
             energy_shape = remaining_energy.shape
             while float(np.max(remaining_energy)) > frame_thresh:
-                i_mid, freq_idx = np.unravel_index(np.argmax(remaining_energy), energy_shape)
+                i_mid_np, freq_idx_np = np.unravel_index(np.argmax(remaining_energy), energy_shape)
+                i_mid = int(i_mid_np)
+                freq_idx = int(freq_idx_np)
                 remaining_energy[i_mid, freq_idx] = 0.0
 
                 # Forward pass

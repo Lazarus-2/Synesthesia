@@ -10,11 +10,11 @@ import numpy as np
 import pytest
 
 from backend.ml.basic_pitch_onnx import (
+    MIN_MODEL_BYTES,
     BasicPitchOnnxEngine,
     MidiTranscriptionResult,
     ModelInferenceError,
     NoteEvent,
-    _generate_fallback_onnx,
     get_basic_pitch_engine,
 )
 from backend.ml.midi_transcription import transcribe_to_midi
@@ -90,12 +90,27 @@ class TestBasicPitchOnnxEngine:
         with pytest.raises(ModelInferenceError):
             engine.transcribe(Path("/tmp/definitely_not_existing_audio.wav"))
 
-    def test_fallback_onnx_generation(self, tmp_path: Path):
-        synth_path = tmp_path / "fallback_model.onnx"
-        _generate_fallback_onnx(synth_path)
-        assert synth_path.exists()
-        fallback_engine = BasicPitchOnnxEngine(model_path=synth_path)
-        assert fallback_engine.session is not None
+    def test_rejects_stub_or_missing_model_without_dummy_fallback(self, tmp_path: Path, monkeypatch):
+        """REC-TECH-01: Never synthesize zero-constant dummy ONNX models."""
+        stub_path = tmp_path / "stub_model.onnx"
+        stub_path.write_bytes(b"tiny_stub")
+        with pytest.raises(ModelInferenceError, match="invalid/truncated"):
+            BasicPitchOnnxEngine(model_path=stub_path)
+
+        missing_path = tmp_path / "missing_model.onnx"
+        with pytest.raises(ModelInferenceError, match="not found"):
+            BasicPitchOnnxEngine(model_path=missing_path)
+
+        # Even default _ensure_model fails cleanly without creating a dummy file when offline
+        engine = get_basic_pitch_engine()
+        assert engine.model_path.stat().st_size >= MIN_MODEL_BYTES
+        monkeypatch.setattr(
+            "urllib.request.urlretrieve",
+            lambda *_a, **_kw: (_ for _ in ()).throw(OSError("offline")),
+        )
+        with pytest.raises(ModelInferenceError, match="download failed"):
+            engine._ensure_model(tmp_path / "offline_missing.onnx")
+        assert not (tmp_path / "offline_missing.onnx").exists()
 
     def test_transcribe_multichannel_audio_reduction(self):
         engine = get_basic_pitch_engine()
@@ -109,14 +124,14 @@ class TestBasicPitchOnnxEngine:
         res2 = engine.transcribe(stereo_channels_first)
         assert abs(res2.duration_s - 2.0) < 0.05, f"Expected ~2.0s, got {res2.duration_s}"
 
-    def test_zero_byte_model_path_recovers(self, tmp_path: Path):
+    def test_zero_byte_model_path_rejected(self, tmp_path: Path):
         zero_byte_model = tmp_path / "zero_byte_model.onnx"
         zero_byte_model.write_bytes(b"")
         assert zero_byte_model.stat().st_size == 0
 
-        engine = BasicPitchOnnxEngine(model_path=zero_byte_model)
-        assert zero_byte_model.stat().st_size > 1000
-        assert engine.session is not None
+        with pytest.raises(ModelInferenceError, match="invalid/truncated"):
+            BasicPitchOnnxEngine(model_path=zero_byte_model)
+        assert zero_byte_model.stat().st_size == 0
 
 
 class TestMidiTranscriptionWrapper:

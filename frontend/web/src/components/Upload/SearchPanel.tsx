@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState, useEffect } from "react";
+import { ArrowRight, Loader2, Music, Search } from "lucide-react";
 import { API_V1 } from "../../lib/apiClient";
 
 interface SearchResult {
@@ -70,15 +71,15 @@ export const SearchPanel: React.FC<{
   return (
     <div className="md:col-span-12 glass-panel rounded-xl p-4 flex flex-col gap-3 glow-focus">
       <div className="flex items-center gap-3 px-2 py-1 border-b border-white/5 pb-3">
-        <span className="material-symbols-outlined text-outline">search</span>
+        <Search className="w-5 h-5 text-outline shrink-0" aria-hidden="true" />
         <input
-          className="bg-transparent border-none w-full text-on-surface focus:ring-0 focus:outline-none placeholder:text-outline-variant p-0"
+          className="bg-transparent border-none w-full text-on-surface focus:ring-0 focus:outline-none placeholder:text-outline p-0"
           placeholder="Search a song by title or artist — e.g. blackbird beatles"
           value={q}
           onChange={(e) => setQ(e.target.value)}
         />
         {loading && (
-          <span className="material-symbols-outlined text-primary animate-spin text-[18px]">progress_activity</span>
+          <Loader2 className="w-4 h-4 text-primary animate-spin shrink-0" aria-hidden="true" />
         )}
       </div>
       {err && <p className="text-xs text-error">{err}</p>}
@@ -97,7 +98,7 @@ export const SearchPanel: React.FC<{
                   <img src={r.image_url} alt="" className="w-10 h-10 rounded shrink-0 object-cover" />
                 ) : (
                   <div className="w-10 h-10 rounded shrink-0 bg-surface-container-highest flex items-center justify-center">
-                    <span className="material-symbols-outlined text-on-surface-variant text-[20px]">music_note</span>
+                    <Music className="w-5 h-5 text-on-surface-variant" aria-hidden="true" />
                   </div>
                 )}
                 <div className="flex-grow min-w-0">
@@ -117,9 +118,7 @@ export const SearchPanel: React.FC<{
                     </span>
                   ))}
                 </div>
-                <span className="material-symbols-outlined text-on-surface-variant group-hover:text-primary text-[18px] shrink-0">
-                  arrow_forward
-                </span>
+                <ArrowRight className="w-4 h-4 text-on-surface-variant group-hover:text-primary shrink-0" aria-hidden="true" />
               </button>
             </li>
           ))}

@@ -11,6 +11,7 @@ from backend.auth import UserPrincipal, require_user
 from backend.config import get_settings
 from backend.database import get_mongodb
 from backend.ratelimit import limiter
+from backend.repositories import get_user_repo
 
 router = APIRouter()
 
@@ -51,18 +52,15 @@ async def create_or_update_user(
     user_id = principal.user_id
     if req.id and req.id != user_id:
         raise HTTPException(status_code=403, detail="Cannot modify another user")
-    await db.users.update_one(
-        {"_id": user_id},
+    repo = get_user_repo(db)
+    await repo.upsert(
+        user_id,
         {
-            "$set": {
-                "username": req.username,
-                "instrument": req.instrument,
-                "difficulty": req.difficulty,
-                "updated_at": datetime.now(UTC),
-            },
-            "$setOnInsert": {"_id": user_id, "created_at": datetime.now(UTC)},
+            "username": req.username,
+            "instrument": req.instrument,
+            "difficulty": req.difficulty,
+            "updated_at": datetime.now(UTC),
         },
-        upsert=True,
     )
     return {
         "id": user_id,
@@ -88,7 +86,7 @@ async def get_user_preferences(
     """
     if user_id != principal.user_id:
         raise HTTPException(status_code=403, detail="Cannot access another user's preferences")
-    user = await db.users.find_one({"_id": user_id})
+    user = await get_user_repo(db).get(user_id)
     if not user:
         raise HTTPException(status_code=404, detail="User profile not registered")
     return UserPreferences(
@@ -123,19 +121,14 @@ async def update_user_preferences(
         update["default_capo"] = prefs.default_capo
     # Upsert the user row so a preferences-only client (no prior /user POST)
     # still gets a record.
-    await db.users.update_one(
-        {"_id": user_id},
-        {
-            "$set": update,
-            "$setOnInsert": {
-                "_id": user_id,
-                "username": f"User-{user_id[:6]}",
-                "instrument": "guitar",
-                "difficulty": "beginner",
-                "created_at": datetime.now(UTC),
-            },
+    await get_user_repo(db).upsert(
+        user_id,
+        update,
+        defaults_on_insert={
+            "username": f"User-{user_id[:6]}",
+            "instrument": "guitar",
+            "difficulty": "beginner",
         },
-        upsert=True,
     )
     return prefs
 
@@ -155,7 +148,7 @@ async def get_user_profile(
     """
     if user_id != principal.user_id:
         raise HTTPException(status_code=403, detail="Cannot access another user's profile")
-    user = await db.users.find_one({"_id": user_id})
+    user = await get_user_repo(db).get(user_id)
     if not user:
         raise HTTPException(status_code=404, detail="User profile not registered")
     # Use .get() with defaults — a user doc created via the chat-profile/upsert

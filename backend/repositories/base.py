@@ -65,13 +65,13 @@ class JobStore(ABC):
     """Abstract base class for asynchronous job lifecycle state and progress."""
 
     @abstractmethod
-    async def get_cached_response(self, job_id: str) -> dict[str, Any] | None:
+    async def get_cached_response(self, job_id: str) -> dict[str, Any] | str | None:
         """Get cached finalized response for a job."""
         ...
 
     @abstractmethod
     async def cache_response(
-        self, job_id: str, data: dict[str, Any], ttl_s: int = 3600
+        self, job_id: str, data: dict[str, Any] | str, ttl_s: int = 3600
     ) -> None:
         """Cache the finalized response for a job with a TTL."""
         ...

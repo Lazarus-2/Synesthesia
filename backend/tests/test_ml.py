@@ -59,8 +59,10 @@ class TestChordDetection:
         beats = [0.5 * i for i in range(1, 12)]  # 120 BPM grid over the 6s clip
         events = detect_chords(synthetic_song, beats=beats)
         assert events, "beat-sync path returned no events"
+        from backend.ml.btc_onnx import HOP_LENGTH
+
         grid = {0.0, *beats}
-        frame_quantum = 512 / 22050  # boundaries are snapped to the frame grid
+        frame_quantum = HOP_LENGTH / 22050  # boundaries are snapped to the BTC/Librosa frame grid
         for e in events[:-1]:
             assert any(abs(e.end - b) <= frame_quantum for b in grid), e.end
         assert 0.0 <= events[0].start < frame_quantum

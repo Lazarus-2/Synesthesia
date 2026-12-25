@@ -121,6 +121,7 @@ def get_chat_response(
     message: str,
     history: list[dict],
     analysis: dict[str, Any] | None = None,
+    llm_provider: str | None = None,
 ) -> str:
     """Invokes the AURA chat assistant. Returns a fallback message on LLM failure.
 
@@ -132,7 +133,7 @@ def get_chat_response(
 
     langchain_messages = _build_history(history, analysis=analysis)
     try:
-        llm = build_llm(temperature=0.7)
+        llm = build_llm(temperature=0.7, provider=llm_provider)
         chain = chat_prompt | llm | StrOutputParser()
         return chain.invoke({"message": message, "history": langchain_messages})
     except Exception as e:
@@ -144,13 +145,14 @@ async def get_chat_response_stream(
     message: str,
     history: list[dict],
     analysis: dict[str, Any] | None = None,
+    llm_provider: str | None = None,
 ) -> AsyncGenerator[str, None]:
     """Streaming version of :func:`get_chat_response` for SSE."""
     from langchain_core.output_parsers import StrOutputParser
 
     langchain_messages = _build_history(history, analysis=analysis)
     try:
-        llm = build_llm(temperature=0.7)
+        llm = build_llm(temperature=0.7, provider=llm_provider)
         chain = chat_prompt | llm | StrOutputParser()
         async for chunk in chain.astream({"message": message, "history": langchain_messages}):
             yield chunk

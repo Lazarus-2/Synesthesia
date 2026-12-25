@@ -1,25 +1,36 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { SignalsmithStretchNode } from "signalsmith-stretch";
+import { Disc, Mic, Music2, Speaker, VolumeX, type LucideIcon } from "lucide-react";
 import { useAnalysisStore } from "../../store/useAnalysisStore";
 import { API_V1 } from "../../lib/apiClient";
 import { usePlayAlongStore } from "../../store/usePlayAlongStore";
-import { usePlayerStore } from "../../store/usePlayerStore";
+import { usePlayerStore, getWaveSurfer } from "../../store/usePlayerStore";
+import { usePracticeStore } from "../../store/usePracticeStore";
 import { PlayAlongPresets } from "./PlayAlongPresets";
-import { getSharedAudioContext, ensureAudioContextResumed } from "../../lib/audioGraph";
+import {
+  acquireSharedAudioContext,
+  releaseSharedAudioContext,
+  getMasterGainNode,
+  ensureAudioContextResumed,
+  getJamSlewRate,
+  subscribeJamSlewRate,
+} from "../../lib/audioGraph";
+import { loadCachedStemArrayBuffer } from "../../lib/audioCache";
 
 interface Stem {
   id: "vocals" | "drums" | "bass" | "other";
   label: string;
-  icon: string;
+  Icon: LucideIcon;
   color: string;
 }
 
 const STEMS: Stem[] = [
-  { id: "vocals", label: "Vocals", icon: "mic", color: "#c4abff" },
-  { id: "drums", label: "Drums", icon: "album", color: "#ffb547" },
-  { id: "bass", label: "Bass", icon: "speaker", color: "#ffafac" },
-  { id: "other", label: "Melodics", icon: "piano", color: "#ffd9ab" },
+  { id: "vocals", label: "Vocals", Icon: Mic, color: "#c4abff" },
+  { id: "drums", label: "Drums", Icon: Disc, color: "#ffb547" },
+  { id: "bass", label: "Bass", Icon: Speaker, color: "#ffafac" },
+  { id: "other", label: "Melodics", Icon: Music2, color: "#ffd9ab" },
 ];
 
 export const StemMixer: React.FC = () => {
@@ -37,20 +48,48 @@ export const StemMixer: React.FC = () => {
   });
   const [muted, setMuted] = useState<Record<string, boolean>>({});
   const [soloed, setSoloed] = useState<Record<string, boolean>>({});
+  const [loadedStemsState, setLoadedStemsState] = useState<{
+    jobId: string | null;
+    count: number;
+  }>({ jobId: null, count: 0 });
+  const stemsLoadedCount = loadedStemsState.jobId === jobId ? loadedStemsState.count : 0;
 
   const playAlongMuted = usePlayAlongStore((s) => (s.engaged ? s.mutedStem : null));
   const playAlongEngaged = usePlayAlongStore((s) => s.engaged);
+  const transpose = usePracticeStore((s) => s.transpose);
+  const pitchLock = usePracticeStore((s) => s.pitchLock);
+  const playbackRate = usePracticeStore((s) => s.playbackRate);
+  const [jamSlewRate, setJamSlewState] = useState<number>(() => getJamSlewRate());
 
-  // Unified phase-locked WebAudio graph references
-  const audioElementsRef = useRef<Record<string, HTMLAudioElement | null>>({});
+  // Unified phase-locked WebAudio graph references (zero HTMLAudioElements)
+  const ctxRef = useRef<AudioContext | null>(null);
+  const stemBuffersRef = useRef<Record<string, AudioBuffer | null>>({});
+  const activeSourcesRef = useRef<Record<string, AudioBufferSourceNode | null>>({});
   const gainNodesRef = useRef<Record<string, GainNode | null>>({});
   const pannerNodesRef = useRef<Record<string, StereoPannerNode | null>>({});
-  const masterGainRef = useRef<GainNode | null>(null);
-  const ctxRef = useRef<AudioContext | null>(null);
+  const stemBusRef = useRef<GainNode | null>(null);
+  const stretchNodeRef = useRef<SignalsmithStretchNode | null>(null);
+  const playbackAnchorRef = useRef<{
+    isPlaying: boolean;
+    offsetSeconds: number;
+    ctxStartTime: number;
+    rate: number;
+  }>({ isPlaying: false, offsetSeconds: 0, ctxStartTime: 0, rate: 1.0 });
 
   const availableStems = useMemo(
     () => STEMS.filter((s) => Boolean(stems[s.id])),
     [stems],
+  );
+
+  useEffect(() => {
+    return subscribeJamSlewRate((rate) => {
+      setJamSlewState(rate);
+    });
+  }, []);
+
+  const effectiveRate = useMemo(
+    () => Math.max(0.25, Math.min(2.0, playbackRate * jamSlewRate)),
+    [playbackRate, jamSlewRate],
   );
 
   // Sync volume & mute/solo state using 5ms click-free linear micro-ramps
@@ -65,7 +104,7 @@ export const StemMixer: React.FC = () => {
 
       let targetGain = 0;
       if (playAlongMuted === s.id) {
-        targetGain = 0; // Play-Along muted
+        targetGain = 0;
       } else {
         const audible = anySolo ? Boolean(soloed[s.id]) : !muted[s.id];
         targetGain = audible ? volumes[s.id] / 100 : 0;
@@ -99,85 +138,258 @@ export const StemMixer: React.FC = () => {
     }
   }, [pans, availableStems]);
 
-  // Build the unified 4-stem phase-locked audio graph
+  // Apply live time-stretch & pitch-shift parameters across all 4 active stem buffers + SignalsmithStretch
+  useEffect(() => {
+    const ctx = ctxRef.current;
+    const now = ctx ? ctx.currentTime : 0;
+
+    // Update playback anchor offset before changing rate
+    const anchor = playbackAnchorRef.current;
+    if (anchor.isPlaying && ctx) {
+      const elapsed = Math.max(0, ctx.currentTime - anchor.ctxStartTime);
+      anchor.offsetSeconds += elapsed * anchor.rate;
+      anchor.ctxStartTime = ctx.currentTime;
+      anchor.rate = effectiveRate;
+    }
+
+    for (const src of Object.values(activeSourcesRef.current)) {
+      if (!src) continue;
+      try {
+        src.playbackRate.setValueAtTime(effectiveRate, now);
+      } catch {
+        src.playbackRate.value = effectiveRate;
+      }
+    }
+
+    const stretchNode = stretchNodeRef.current;
+    if (stretchNode) {
+      // AudioBufferSourceNode shifts pitch by 12*log2(rate); compensate when pitchLock is enabled
+      const pitchCompensation = pitchLock ? -12 * Math.log2(effectiveRate) : 0;
+      void stretchNode
+        .schedule({
+          active: true,
+          semitones: transpose + pitchCompensation,
+          formantCompensation: true,
+        })
+        .catch(() => undefined);
+    }
+  }, [effectiveRate, pitchLock, transpose]);
+
+  const stopActiveSources = useCallback(() => {
+    for (const [id, src] of Object.entries(activeSourcesRef.current)) {
+      if (src) {
+        try {
+          src.stop();
+        } catch {
+          /* already stopped */
+        }
+        try {
+          src.disconnect();
+        } catch {
+          /* ignore */
+        }
+        activeSourcesRef.current[id] = null;
+      }
+    }
+    playbackAnchorRef.current.isPlaying = false;
+  }, []);
+
+  const startStemsAt = useCallback(
+    (offsetSeconds: number) => {
+      const ctx = ctxRef.current;
+      if (!ctx) return;
+
+      void ensureAudioContextResumed();
+      stopActiveSources();
+
+      const startAt = ctx.currentTime + 0.015; // sample-accurate shared start timestamp
+      const safeOffset = Math.max(0, offsetSeconds);
+      let startedAny = false;
+
+      for (const s of availableStems) {
+        const buffer = stemBuffersRef.current[s.id];
+        const stemGain = gainNodesRef.current[s.id];
+        if (!buffer || !stemGain) continue;
+        if (safeOffset >= buffer.duration) continue;
+
+        const src = ctx.createBufferSource();
+        src.buffer = buffer;
+        src.playbackRate.value = effectiveRate;
+        src.connect(stemGain);
+        src.start(startAt, safeOffset);
+        activeSourcesRef.current[s.id] = src;
+        startedAny = true;
+      }
+
+      if (startedAny) {
+        playbackAnchorRef.current = {
+          isPlaying: true,
+          offsetSeconds: safeOffset,
+          ctxStartTime: startAt,
+          rate: effectiveRate,
+        };
+      }
+    },
+    [availableStems, effectiveRate, stopActiveSources],
+  );
+
+  // Build unified single-context 4-stem WebAudio graph + decode OPFS-cached /opus stems
   useEffect(() => {
     if (availableStems.length === 0 || !jobId) return;
 
-    // Use single shared AudioContext
-    if (!ctxRef.current) {
-      ctxRef.current = getSharedAudioContext();
-    }
-    const ctx = ctxRef.current;
+    const ctx = acquireSharedAudioContext();
     if (!ctx) return;
+    ctxRef.current = ctx;
 
-    // Create unified master gain if not yet created
-    if (!masterGainRef.current) {
-      const master = ctx.createGain();
-      master.gain.value = 1.0;
-      master.connect(ctx.destination);
-      masterGainRef.current = master;
-    }
-    const masterGain = masterGainRef.current;
+    const abortController = new AbortController();
+    let cancelled = false;
 
-    for (const s of availableStems) {
-      if (audioElementsRef.current[s.id]) continue;
+    const stemBus = ctx.createGain();
+    stemBus.gain.value = 1.0;
+    stemBusRef.current = stemBus;
 
-      const el = new Audio(`${API_V1}/stems/${encodeURIComponent(jobId)}/${s.id}`);
-      el.crossOrigin = "anonymous";
-      el.preload = "auto";
+    const masterGain = getMasterGainNode() ?? ctx.destination;
 
-      let source: MediaElementAudioSourceNode;
+    // Wire stemBus -> SignalsmithStretch -> masterGain -> masterAnalyser -> ctx.destination
+    let wiredDirect = false;
+    (async () => {
       try {
-        source = ctx.createMediaElementSource(el);
+        const SignalsmithStretch = (await import("signalsmith-stretch")).default;
+        if (cancelled) return;
+        const stretchNode = await SignalsmithStretch(ctx, {
+          numberOfInputs: 1,
+          numberOfOutputs: 1,
+          outputChannelCount: [2],
+        });
+        if (cancelled) {
+          try {
+            stretchNode.disconnect();
+          } catch {
+            /* ignore */
+          }
+          return;
+        }
+        stretchNodeRef.current = stretchNode;
+        stemBus.connect(stretchNode);
+        stretchNode.connect(masterGain);
+
+        const pitchCompensation = pitchLock ? -12 * Math.log2(effectiveRate) : 0;
+        await stretchNode.schedule({
+          active: true,
+          semitones: transpose + pitchCompensation,
+          formantCompensation: true,
+        });
       } catch {
-        // Source already attached
-        continue;
-      }
-
-      const stemGain = ctx.createGain();
-      stemGain.gain.value = muted[s.id] ? 0 : volumes[s.id] / 100;
-
-      let panner: StereoPannerNode | null = null;
-      if (typeof ctx.createStereoPanner === "function") {
-        panner = ctx.createStereoPanner();
-        panner.pan.value = (pans[s.id] || 0) / 100;
-        source.connect(stemGain);
-        stemGain.connect(panner);
-        panner.connect(masterGain);
-      } else {
-        source.connect(stemGain);
-        stemGain.connect(masterGain);
-      }
-
-      audioElementsRef.current[s.id] = el;
-      gainNodesRef.current[s.id] = stemGain;
-      pannerNodesRef.current[s.id] = panner;
-    }
-
-    const elementsSnapshot = audioElementsRef.current;
-    const gainsSnapshot = gainNodesRef.current;
-    const pannersSnapshot = pannerNodesRef.current;
-    const masterSnapshot = masterGainRef.current;
-
-    return () => {
-      for (const id of Object.keys(elementsSnapshot)) {
-        const el = elementsSnapshot[id];
-        if (el) {
-          try { el.pause(); el.src = ""; el.load(); } catch { /* ignore */ }
+        if (!cancelled && !wiredDirect) {
+          wiredDirect = true;
+          try {
+            stemBus.connect(masterGain);
+          } catch {
+            /* ignore */
+          }
         }
       }
+    })();
+
+    // Initialize per-stem GainNode (5ms ramp) + StereoPannerNode
+    for (const s of availableStems) {
+      if (!gainNodesRef.current[s.id]) {
+        const stemGain = ctx.createGain();
+        stemGain.gain.value = muted[s.id] ? 0 : volumes[s.id] / 100;
+
+        let panner: StereoPannerNode | null = null;
+        if (typeof ctx.createStereoPanner === "function") {
+          panner = ctx.createStereoPanner();
+          panner.pan.value = (pans[s.id] || 0) / 100;
+          stemGain.connect(panner);
+          panner.connect(stemBus);
+        } else {
+          stemGain.connect(stemBus);
+        }
+
+        gainNodesRef.current[s.id] = stemGain;
+        pannerNodesRef.current[s.id] = panner;
+      }
+    }
+
+    // Fetch & decode all 4 stems via OPFS cache (/opus with WAV fallback)
+    const metaHint = {
+      title: analysis?.title,
+      artist: analysis?.artist,
+      key: analysis?.key,
+      tempo: analysis?.tempo,
+      duration: analysis?.duration,
+    };
+
+    void Promise.all(
+      availableStems.map(async (s) => {
+        try {
+          const opusUrl = `${API_V1}/stems/${encodeURIComponent(jobId)}/${s.id}/opus`;
+          const wavUrl = `${API_V1}/stems/${encodeURIComponent(jobId)}/${s.id}`;
+          const { buffer: rawBytes } = await loadCachedStemArrayBuffer(
+            jobId,
+            s.id,
+            opusUrl,
+            wavUrl,
+            { signal: abortController.signal, metadata: metaHint },
+          );
+          if (cancelled) return;
+          const decoded = await ctx.decodeAudioData(rawBytes);
+          if (cancelled) return;
+          stemBuffersRef.current[s.id] = decoded;
+          setLoadedStemsState((prev) => ({
+            jobId,
+            count: prev.jobId === jobId ? prev.count + 1 : 1,
+          }));
+        } catch (err) {
+          if (!(err instanceof DOMException && err.name === "AbortError")) {
+            console.warn(`StemMixer: failed to load stem ${s.id}:`, err);
+          }
+        }
+      }),
+    );
+
+    const gainsSnapshot = gainNodesRef.current;
+    const pannersSnapshot = pannerNodesRef.current;
+
+    return () => {
+      cancelled = true;
+      abortController.abort();
+      stopActiveSources();
+
       for (const id of Object.keys(gainsSnapshot)) {
-        try { gainsSnapshot[id]?.disconnect(); } catch { /* ignore */ }
+        try {
+          gainsSnapshot[id]?.disconnect();
+        } catch {
+          /* ignore */
+        }
       }
       for (const id of Object.keys(pannersSnapshot)) {
-        try { pannersSnapshot[id]?.disconnect(); } catch { /* ignore */ }
+        try {
+          pannersSnapshot[id]?.disconnect();
+        } catch {
+          /* ignore */
+        }
       }
-      try { masterSnapshot?.disconnect(); } catch { /* ignore */ }
+      try {
+        stemBusRef.current?.disconnect();
+      } catch {
+        /* ignore */
+      }
+      try {
+        stretchNodeRef.current?.disconnect();
+      } catch {
+        /* ignore */
+      }
 
-      audioElementsRef.current = {};
+      stemBuffersRef.current = {};
+      activeSourcesRef.current = {};
       gainNodesRef.current = {};
       pannerNodesRef.current = {};
-      masterGainRef.current = null;
+      stemBusRef.current = null;
+      stretchNodeRef.current = null;
+      ctxRef.current = null;
+      void releaseSharedAudioContext();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [availableStems, jobId]);
@@ -191,20 +403,9 @@ export const StemMixer: React.FC = () => {
   const toggleSolo = (id: string) =>
     setSoloed((prev) => ({ ...prev, [id]: !prev[id] }));
 
-  const allPlay = useCallback(() => {
-    void ensureAudioContextResumed();
-    for (const el of Object.values(audioElementsRef.current)) {
-      el?.play().catch(() => undefined);
-    }
-  }, []);
-
-  const allPause = useCallback(() => {
-    for (const el of Object.values(audioElementsRef.current)) el?.pause();
-  }, []);
-
   // Synchronize with main player's master clock
   const mainTime = useCallback((): number => {
-    const ws = usePlayerStore.getState().wavesurfer as unknown as
+    const ws = getWaveSurfer() as unknown as
       | { getCurrentTime?: () => number }
       | null;
     const t = ws?.getCurrentTime?.();
@@ -213,10 +414,18 @@ export const StemMixer: React.FC = () => {
       : usePlayerStore.getState().currentTime;
   }, []);
 
+  const allPlay = useCallback(() => {
+    startStemsAt(mainTime());
+  }, [mainTime, startStemsAt]);
+
+  const allPause = useCallback(() => {
+    stopActiveSources();
+  }, [stopActiveSources]);
+
   // Mute main media element when Play-Along is engaged
   useEffect(() => {
     if (!playAlongEngaged || availableStems.length === 0) return;
-    const ws = usePlayerStore.getState().wavesurfer as unknown as
+    const ws = getWaveSurfer() as unknown as
       | { getMediaElement?: () => HTMLMediaElement; setMuted?: (m: boolean) => void }
       | null;
     const media = ws?.getMediaElement?.();
@@ -241,20 +450,14 @@ export const StemMixer: React.FC = () => {
     };
   }, [playAlongEngaged, availableStems.length]);
 
-  // Phase-lock stems to main playback state
+  // Sample-accurate phase-lock to main playback state (plus re-trigger when stems finish decoding)
   useEffect(() => {
     if (!playAlongEngaged || availableStems.length === 0) return;
     const apply = (playing: boolean) => {
       if (playing) {
-        const t = mainTime();
-        for (const el of Object.values(audioElementsRef.current)) {
-          if (el && Number.isFinite(t)) {
-            try { el.currentTime = t; } catch { /* not seekable yet */ }
-          }
-        }
-        allPlay();
+        startStemsAt(mainTime());
       } else {
-        allPause();
+        stopActiveSources();
       }
     };
     apply(usePlayerStore.getState().isPlaying);
@@ -263,28 +466,44 @@ export const StemMixer: React.FC = () => {
     });
     return () => {
       unsub();
-      allPause();
+      stopActiveSources();
     };
-  }, [playAlongEngaged, availableStems.length, allPlay, allPause, mainTime]);
+  }, [playAlongEngaged, availableStems.length, stemsLoadedCount, startStemsAt, stopActiveSources, mainTime]);
 
-  // Phase-lock stems to seeks
+  // Phase-lock stems immediately on discrete seeks (no 0.3s polling)
   useEffect(() => {
     if (!playAlongEngaged || availableStems.length === 0) return;
-    const realign = () => {
-      const t = mainTime();
-      if (!Number.isFinite(t)) return;
-      for (const el of Object.values(audioElementsRef.current)) {
-        if (el && Math.abs(el.currentTime - t) > 0.3) {
-          try { el.currentTime = t; } catch { /* not seekable yet */ }
-        }
+    const ws = getWaveSurfer();
+    const onSeek = () => {
+      if (usePlayerStore.getState().isPlaying) {
+        startStemsAt(mainTime());
       }
     };
-    realign();
-    const unsub = usePlayerStore.subscribe((state, prev) => {
-      if (state.currentTime !== prev.currentTime) realign();
+    let unsubWs: (() => void) | undefined;
+    if (ws && typeof ws.on === "function") {
+      unsubWs = ws.on("seeking", onSeek) as unknown as (() => void) | undefined;
+    }
+
+    const unsubStore = usePlayerStore.subscribe((state, prev) => {
+      if (!state.isPlaying || state.currentTime === prev.currentTime) return;
+      const anchor = playbackAnchorRef.current;
+      const ctx = ctxRef.current;
+      if (!anchor.isPlaying || !ctx) return;
+      const expected = anchor.offsetSeconds + Math.max(0, ctx.currentTime - anchor.ctxStartTime) * anchor.rate;
+      if (Math.abs(state.currentTime - expected) > 0.25) {
+        startStemsAt(state.currentTime);
+      }
     });
-    return unsub;
-  }, [playAlongEngaged, availableStems.length, mainTime]);
+
+    return () => {
+      try {
+        unsubWs?.();
+      } catch {
+        /* ignore */
+      }
+      unsubStore();
+    };
+  }, [playAlongEngaged, availableStems.length, mainTime, startStemsAt]);
 
   return (
     <div className="flex flex-col gap-6 p-6 overflow-y-auto hide-scrollbar flex-grow">
@@ -312,7 +531,7 @@ export const StemMixer: React.FC = () => {
 
       <p className="text-sm text-on-surface-variant -mt-2">
         {availableStems.length === 0
-          ? "No isolated stems for this track. Stem separation runs the Demucs model on the backend — it isn't installed in this deployment, so vocals/drums/bass/other couldn't be split out."
+          ? "No isolated stems for this track. Run analysis with stem separation enabled to isolate vocals, drums, bass, and melodics."
           : "Adjust individual instrument levels and pan positions. Stems are phase-locked through a unified WebAudio graph."}
       </p>
 
@@ -332,19 +551,19 @@ export const StemMixer: React.FC = () => {
             >
               <div className="flex items-center gap-4">
                 <button
-                  className={`w-10 h-10 rounded-lg flex items-center justify-center shrink-0 transition-all ${
+                  className={`w-10 h-10 rounded-lg flex items-center justify-center shrink-0 transition-all focus:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
                     muted[stem.id] || !isAvailable ? "bg-white/5" : "bg-white/10"
                   }`}
                   onClick={() => isAvailable && toggleMute(stem.id)}
                   disabled={!isAvailable}
+                  aria-label={!isAvailable ? `${stem.label} unavailable` : muted[stem.id] ? `Unmute ${stem.label}` : `Mute ${stem.label}`}
                   title={!isAvailable ? "Not separated yet" : muted[stem.id] ? "Unmute" : "Mute"}
                 >
-                  <span
-                    className="material-symbols-outlined text-xl"
-                    style={{ color: muted[stem.id] || !isAvailable ? "#9e8e7c" : stem.color }}
-                  >
-                    {muted[stem.id] || !isAvailable ? "volume_off" : stem.icon}
-                  </span>
+                  {muted[stem.id] || !isAvailable ? (
+                    <VolumeX className="w-5 h-5 text-outline" aria-hidden="true" />
+                  ) : (
+                    <stem.Icon className="w-5 h-5" style={{ color: stem.color }} aria-hidden="true" />
+                  )}
                 </button>
 
                 <div className="flex-grow">
@@ -406,8 +625,8 @@ export const StemMixer: React.FC = () => {
         })}
       </div>
 
-      <p className="text-xs text-outline-variant text-center mt-4 italic">
-        Phase-locked 4-stem mixing graph powered by WebAudio.
+      <p className="text-xs text-outline text-center mt-4 italic">
+        Phase-locked 4-stem mixing graph powered by WebAudio &amp; Signalsmith Stretch.
       </p>
     </div>
   );

@@ -24,6 +24,7 @@ class FakeAsyncRedis:
 
     def __init__(self) -> None:
         self.store: dict[str, str] = {}
+        self.expirations: dict[str, float] = {}
         self.fail = False
         self.raise_on_ping = False
         self.ping_calls = 0
@@ -34,21 +35,29 @@ class FakeAsyncRedis:
 
     async def get(self, key: str):
         self._maybe_fail()
+        exp = self.expirations.get(key)
+        if exp is not None and time.time() >= exp:
+            self.store.pop(key, None)
+            self.expirations.pop(key, None)
+            return None
         return self.store.get(key)
 
-    async def set(self, key: str, value: str):
+    async def set(self, key: str, value: str, ex: int | None = None):
         self._maybe_fail()
         self.store[key] = value
+        if ex is not None:
+            self.expirations[key] = time.time() + ex
+        else:
+            self.expirations.pop(key, None)
         return True
 
-    async def setex(self, key: str, ttl: int, value: str):  # noqa: ARG002
-        self._maybe_fail()
-        self.store[key] = value
-        return True
+    async def setex(self, key: str, ttl: int, value: str):
+        return await self.set(key, value, ex=ttl)
 
     async def delete(self, key: str):
         self._maybe_fail()
         self.store.pop(key, None)
+        self.expirations.pop(key, None)
         return 1
 
     async def ping(self):

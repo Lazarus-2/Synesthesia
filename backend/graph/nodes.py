@@ -7,6 +7,7 @@ Vault ref: 04-LangGraph-Core/02-State-Nodes-Edges.md
 from __future__ import annotations
 
 import asyncio
+import inspect
 import ipaddress
 import logging
 import socket
@@ -398,8 +399,51 @@ def validate_audio_node(state: AnalysisState) -> dict:
     return {}
 
 
-def features_node(state: AnalysisState) -> dict:
-    """Extract key, tempo, beats, chords, and song structure (Plan 3 B2).
+def _load_audio_once(audio_path: str | None) -> tuple[object | None, int | None]:
+    """Decode audio once at 22050 Hz so ML extractors share a single pass."""
+    if not audio_path:
+        return None, None
+    from backend.config import MAX_AUDIO_DURATION_S
+
+    try:
+        import librosa
+
+        y_arr, sr_val = librosa.load(
+            str(audio_path), sr=22050, duration=MAX_AUDIO_DURATION_S
+        )
+        return y_arr, int(sr_val)
+    except Exception:
+        # Unit tests mock ML extractors with synthetic paths like "song.mp3"
+        # that do not exist on disk; let the extractors handle missing files
+        # while propagating genuine decode errors on real files.
+        if not Path(str(audio_path)).exists():
+            return None, None
+        raise
+
+
+def _call_with_preloaded(fn, *args, y=None, sr=None, **kwargs):
+    """Invoke an ML extractor, forwarding (y, sr) when its signature supports them."""
+    if y is not None:
+        try:
+            sig = inspect.signature(fn)
+            params = sig.parameters
+            accepts_kw = any(
+                p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
+            )
+            if accepts_kw or ("y" in params and "sr" in params):
+                kwargs["y"] = y
+                kwargs["sr"] = sr
+        except (TypeError, ValueError):
+            pass
+    return fn(*args, **kwargs)
+
+
+async def features_node(state: AnalysisState) -> dict:
+    """Extract key, tempo, beats, chords, and song structure (Plan 3 B2, REC-ARCH-03).
+
+    Runs single-pass audio decoding at 22050 Hz off the event loop via
+    ``asyncio.to_thread`` and passes preloaded ``(y, sr)`` to every feature
+    extractor so librosa decodes the track at most once per run.
 
     Defense-in-depth (live-test report 2): ``retries`` is **always**
     incremented on entry, including on the successful path. This guarantees
@@ -428,29 +472,63 @@ def features_node(state: AnalysisState) -> dict:
     from backend.ml.structure_detection import detect_sections
     from backend.observability.tracing import trace
 
+    def _run_extractors() -> tuple[str, float, float, float, str, float, list, list, list]:
+        y_preloaded, sr_preloaded = _load_audio_once(audio_path)
+
+        estimate = _call_with_preloaded(
+            estimate_key_and_tempo, audio_path, y=y_preloaded, sr=sr_preloaded
+        )
+        key_val, key_conf = estimate.key, estimate.key_confidence
+        # Phase 5 G2: real downbeats + detected meter (replaces (i%4)+1).
+        beat_result = _call_with_preloaded(
+            track_beats, audio_path, y=y_preloaded, sr=sr_preloaded
+        )
+        beats_val = beat_result.beats
+        ts_val = beat_result.time_signature
+        ts_conf = beat_result.meter_confidence
+        beat_times = [b.time for b in beats_val] if beats_val else None
+        # Phase 4 G4: tempo comes from the SAME beats the UI renders (median
+        # interval + octave fold); the librosa onset estimate is the fallback.
+        tempo_val, tempo_conf = refine_tempo(
+            estimate.tempo, estimate.tempo_confidence, beat_times
+        )
+        # Beat-synchronous chord decoding (Phase 4 G2): chord events snap to
+        # beat boundaries when the tracker produced usable beats.
+        chords_val = _call_with_preloaded(
+            detect_chords, audio_path, beats=beat_times, y=y_preloaded, sr=sr_preloaded
+        )
+        # Phase 4 G4: relative keys (C major / A minor) share every pitch, so
+        # chroma can't separate them — the detected chords' tonic evidence can.
+        if chords_val:
+            key_val = disambiguate_relative_key(key_val, [c.chord for c in chords_val])
+        sections_val = _call_with_preloaded(
+            detect_sections, audio_path, y=y_preloaded, sr=sr_preloaded
+        )
+        return (
+            key_val,
+            key_conf,
+            tempo_val,
+            tempo_conf,
+            ts_val,
+            ts_conf,
+            beats_val,
+            chords_val,
+            sections_val,
+        )
+
     try:
         with trace("features", job_id=state.get("job_id", ""), retries=next_retries):
-            estimate = estimate_key_and_tempo(audio_path)
-            key, key_confidence = estimate.key, estimate.key_confidence
-            # Phase 5 G2: real downbeats + detected meter (replaces (i%4)+1).
-            beat_result = track_beats(audio_path)
-            beats = beat_result.beats
-            time_signature = beat_result.time_signature
-            time_signature_confidence = beat_result.meter_confidence
-            beat_times = [b.time for b in beats] if beats else None
-            # Phase 4 G4: tempo comes from the SAME beats the UI renders (median
-            # interval + octave fold); the librosa onset estimate is the fallback.
-            tempo, tempo_confidence = refine_tempo(
-                estimate.tempo, estimate.tempo_confidence, beat_times
-            )
-            # Beat-synchronous chord decoding (Phase 4 G2): chord events snap to
-            # beat boundaries when the tracker produced usable beats.
-            chords = detect_chords(audio_path, beats=beat_times)
-            # Phase 4 G4: relative keys (C major / A minor) share every pitch, so
-            # chroma can't separate them — the detected chords' tonic evidence can.
-            if chords:
-                key = disambiguate_relative_key(key, [c.chord for c in chords])
-            sections = detect_sections(audio_path)  # Plan 3 B2; may return []
+            (
+                key,
+                key_confidence,
+                tempo,
+                tempo_confidence,
+                time_signature,
+                time_signature_confidence,
+                beats,
+                chords,
+                sections,
+            ) = await asyncio.to_thread(_run_extractors)
         # Append an actionable degradation message when chord detection
         # returned nothing (speech, silence, non-harmonic audio).  We do NOT
         # set feature_error here — that would wrongly trigger a retry; chords

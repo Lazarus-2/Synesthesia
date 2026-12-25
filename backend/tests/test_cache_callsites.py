@@ -13,7 +13,7 @@ import pytest
 
 @pytest.fixture
 def async_cache_patch():
-    """Patch backend.main.cache.get/set with AsyncMocks."""
+    """Patch backend.services.cache.cache.get/set with AsyncMocks."""
     store: dict[str, str] = {}
 
     async def fake_get(key):
@@ -24,8 +24,8 @@ def async_cache_patch():
         return True
 
     with (
-        patch("backend.main.cache.get", new=AsyncMock(side_effect=fake_get)) as g,
-        patch("backend.main.cache.set", new=AsyncMock(side_effect=fake_set)) as s,
+        patch("backend.services.cache.cache.get", new=AsyncMock(side_effect=fake_get)) as g,
+        patch("backend.services.cache.cache.set", new=AsyncMock(side_effect=fake_set)) as s,
     ):
         yield g, s, store
 

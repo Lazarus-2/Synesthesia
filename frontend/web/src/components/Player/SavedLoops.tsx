@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState } from "react";
+import { Bookmark } from "lucide-react";
 import { useSavedLoopsStore } from "../../store/useSavedLoopsStore";
 import { useAnalysisStore } from "../../store/useAnalysisStore";
 import { usePracticeStore } from "../../store/usePracticeStore";
@@ -20,7 +21,7 @@ export const SavedLoops: React.FC = () => {
   return (
     <div className="glass-panel rounded-lg p-3 flex flex-col gap-2 text-xs">
       <span className="font-semibold text-on-surface flex items-center gap-1.5">
-        <span className="material-symbols-outlined text-[16px]">bookmark</span>
+        <Bookmark className="w-4 h-4 text-primary" aria-hidden="true" />
         Saved Loops
       </span>
 

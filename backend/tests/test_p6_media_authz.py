@@ -47,7 +47,7 @@ def client_as(mock_mongo):
 class TestEnforceOwnedReadHelper:
     async def test_anonymous_caller_is_noop(self, mock_mongo):
         """Anonymous caller on anonymous doc is permitted (REM-01)."""
-        from backend.main import _enforce_owned_read
+        from backend.api_common import _enforce_owned_read
 
         mock_mongo.song_analyses.find_one = AsyncMock(return_value={"user_id": None})
         await _enforce_owned_read("job1", None, mock_mongo)
@@ -56,7 +56,7 @@ class TestEnforceOwnedReadHelper:
         """Anonymous caller on owned doc raises 404 (REM-01: no BOLA bypass)."""
         from fastapi import HTTPException
 
-        from backend.main import _enforce_owned_read
+        from backend.api_common import _enforce_owned_read
 
         mock_mongo.song_analyses.find_one = AsyncMock(return_value={"user_id": "A"})
         with pytest.raises(HTTPException) as ei:
@@ -64,7 +64,7 @@ class TestEnforceOwnedReadHelper:
         assert ei.value.status_code == 404
 
     async def test_owner_allowed(self, mock_mongo):
-        from backend.main import _enforce_owned_read
+        from backend.api_common import _enforce_owned_read
 
         mock_mongo.song_analyses.find_one = AsyncMock(return_value={"user_id": "A"})
         await _enforce_owned_read("job1", UserPrincipal(user_id="A", username="a"), mock_mongo)
@@ -72,7 +72,7 @@ class TestEnforceOwnedReadHelper:
     async def test_other_user_404(self, mock_mongo):
         from fastapi import HTTPException
 
-        from backend.main import _enforce_owned_read
+        from backend.api_common import _enforce_owned_read
 
         mock_mongo.song_analyses.find_one = AsyncMock(return_value={"user_id": "A"})
         with pytest.raises(HTTPException) as ei:
@@ -80,7 +80,7 @@ class TestEnforceOwnedReadHelper:
         assert ei.value.status_code == 404
 
     async def test_anonymous_doc_public_to_authed_user(self, mock_mongo):
-        from backend.main import _enforce_owned_read
+        from backend.api_common import _enforce_owned_read
 
         mock_mongo.song_analyses.find_one = AsyncMock(return_value={"user_id": None})
         await _enforce_owned_read("job1", UserPrincipal(user_id="B", username="b"), mock_mongo)
@@ -88,14 +88,14 @@ class TestEnforceOwnedReadHelper:
     async def test_missing_doc_404_by_default(self, mock_mongo):
         from fastapi import HTTPException
 
-        from backend.main import _enforce_owned_read
+        from backend.api_common import _enforce_owned_read
 
         mock_mongo.song_analyses.find_one = AsyncMock(return_value=None)
         with pytest.raises(HTTPException):
             await _enforce_owned_read("job1", UserPrincipal(user_id="B", username="b"), mock_mongo)
 
     async def test_missing_doc_allowed_when_allow_missing(self, mock_mongo):
-        from backend.main import _enforce_owned_read
+        from backend.api_common import _enforce_owned_read
 
         mock_mongo.song_analyses.find_one = AsyncMock(return_value=None)
         await _enforce_owned_read(

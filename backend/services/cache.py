@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import time
+from typing import Any
 
 from backend.config import get_settings
 
@@ -35,7 +36,7 @@ class HybridCache:
     """
 
     def __init__(self) -> None:
-        self.redis_client = None
+        self.redis_client: Any = None
         self.memory_store: dict[str, tuple[str, float | None]] = {}
         # Epoch after which the HALF_OPEN transition fires. 0 == CLOSED.
         self._breaker_open_until: float = 0.0
@@ -44,7 +45,7 @@ class HybridCache:
         # Guards the read-modify-write of the in-memory counter fallback in incr().
         self._incr_lock = asyncio.Lock()
 
-        if settings.redis_url:
+        if settings.redis_url and getattr(settings, "redis_enabled", True):
             self._connect()
 
     def _connect(self) -> None:
@@ -154,9 +155,10 @@ class HybridCache:
 
     async def get(self, key: str) -> str | None:
         """Fetch a stringified item; fall back to memory on outage."""
-        if await self._redis_ready():
+        if await self._redis_ready() and self.redis_client is not None:
             try:
-                return await self.redis_client.get(key)
+                val = await self.redis_client.get(key)
+                return str(val) if val is not None else None
             except Exception as err:
                 self._trip_breaker(err)
 
@@ -172,7 +174,7 @@ class HybridCache:
         if await self._redis_ready():
             try:
                 if ttl_seconds:
-                    await self.redis_client.setex(key, ttl_seconds, value)
+                    await self.redis_client.set(key, value, ex=ttl_seconds)
                 else:
                     await self.redis_client.set(key, value)
                 # Fix 4: mirror successful Redis write into the memory shadow

@@ -1,24 +1,51 @@
 "use client";
 
-import React, { useMemo, useState } from "react";
+import React, { useCallback, useMemo, useState } from "react";
+import { ArrowDown, ArrowUp, AudioWaveform, Music, Piano, Speaker } from "lucide-react";
 import { useAnalysisStore } from "../../store/useAnalysisStore";
 import { usePlayerStore } from "../../store/usePlayerStore";
 import { usePracticeStore } from "../../store/usePracticeStore";
 import { ChordDiagram } from "../../types";
 import {
   NOTES,
-  FLAT_TO_SHARP,
   transposeChord,
   GUITAR_TUNINGS,
   CAGED_BOXES,
   getGuitarPitch,
   calculateFretWidth,
+  parseChordSymbol,
 } from "../../lib/music";
+import { getSharedAudioContext, getMasterGainNode, ensureAudioContextResumed } from "../../lib/audioGraph";
 import { CapoWhisperer } from "./CapoWhisperer";
 import { MIDIDownloadMenu } from "./MIDIDownloadMenu";
 import { ChordSheetButton } from "./ChordSheetButton";
 import { TransposePresets } from "./TransposePresets";
 import { PianoDiagram } from "./PianoDiagram";
+
+function midiToFreq(midi: number): number {
+  return 440 * Math.pow(2, (midi - 69) / 12);
+}
+
+function previewMidiPitch(midi: number): void {
+  const ctx = getSharedAudioContext();
+  if (!ctx) return;
+  void ensureAudioContextResumed();
+  try {
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = "triangle";
+    osc.frequency.setValueAtTime(midiToFreq(midi), ctx.currentTime);
+    gain.gain.setValueAtTime(0.001, ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.25, ctx.currentTime + 0.015);
+    gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + 0.55);
+    const dest = getMasterGainNode() ?? ctx.destination;
+    osc.connect(gain).connect(dest);
+    osc.start(ctx.currentTime);
+    osc.stop(ctx.currentTime + 0.6);
+  } catch {
+    /* ignore WebAudio errors in headless/mocked environments */
+  }
+}
 
 /** Legacy chord diagram box visualizer */
 const FretboardVisual: React.FC<{ diagram?: ChordDiagram }> = ({ diagram }) => {
@@ -111,41 +138,49 @@ const FretboardVisual: React.FC<{ diagram?: ChordDiagram }> = ({ diagram }) => {
 // Dynamic 15/24-Fret CAGED Guitar Fretboard Visualizer (Feature 11)
 // ============================================================================
 
-interface CagedFretboardProps {
+export interface CagedFretboardProps {
   chordName?: string;
-  onFretClick?: (stringIdx: number, fret: number) => void;
+  onFretClick?: (stringIdx: number, fret: number, midi: number) => void;
 }
 
-const CagedFretboard: React.FC<CagedFretboardProps> = ({ chordName = "C", onFretClick }) => {
+export const CagedFretboard: React.FC<CagedFretboardProps> = ({ chordName = "C", onFretClick }) => {
   const [fretCount, setFretCount] = useState<15 | 24>(15);
   const [activeTuningKey, setActiveTuningKey] = useState<string>("standard");
   const [selectedCagedBox, setSelectedCagedBox] = useState<string>("all");
+  const [showGhostScale, setShowGhostScale] = useState<boolean>(true);
   const [selectedFretCoord, setSelectedFretCoord] = useState<{ s: number; f: number } | null>(null);
 
   const tuning = GUITAR_TUNINGS[activeTuningKey]?.notes ?? GUITAR_TUNINGS.standard.notes;
 
-  // Extract root and pitch classes of current chord
-  const chordPcs = useMemo(() => {
-    const match = chordName.match(/^([A-G][#b]?)(.*)$/);
-    if (!match) return { root: "C", pcs: ["C", "E", "G"] };
-    let root = match[1];
-    if (root.endsWith("b") && FLAT_TO_SHARP[root]) root = FLAT_TO_SHARP[root];
-
-    const rootIdx = NOTES.indexOf(root);
-    if (rootIdx === -1) return { root: "C", pcs: ["C", "E", "G"] };
-
-    const suffix = match[2] || "";
-    const isMinor = suffix.includes("m") && !suffix.includes("maj");
-    const has7 = suffix.includes("7");
-    const isMaj7 = suffix.includes("maj7");
-
-    const third = isMinor ? (rootIdx + 3) % 12 : (rootIdx + 4) % 12;
-    const fifth = (rootIdx + 7) % 12;
-    const seventh = isMaj7 ? (rootIdx + 11) % 12 : has7 ? (rootIdx + 10) % 12 : null;
-
-    const pcs = [NOTES[rootIdx], NOTES[third], NOTES[fifth]];
-    if (seventh !== null) pcs.push(NOTES[seventh]);
-    return { root, pcs };
+  // Extract root, bass, chord pitch classes, and scale/arpeggio ghost pitch classes via parseChordSymbol
+  const chordModel = useMemo(() => {
+    const parsed = parseChordSymbol(chordName);
+    if (parsed.quality === "none" || parsed.root === "N") {
+      return { root: "C", bass: null as string | null, pcs: [] as string[], ghostPcs: [] as string[] };
+    }
+    const rootIdx = NOTES.indexOf(parsed.root);
+    let scaleOffsets: number[] = [0, 2, 4, 7, 9]; // major pentatonic default
+    if (parsed.quality === "min" || parsed.quality === "min7" || parsed.quality === "min6" || parsed.quality === "minmaj7") {
+      scaleOffsets = [0, 3, 5, 7, 10]; // minor pentatonic
+    } else if (parsed.quality === "dim" || parsed.quality === "dim7" || parsed.quality === "m7b5") {
+      scaleOffsets = [0, 2, 3, 5, 6, 8, 10]; // locrian / diminished
+    } else if (parsed.quality === "7" || parsed.quality === "9") {
+      scaleOffsets = [0, 2, 4, 5, 7, 9, 10]; // mixolydian
+    } else if (parsed.quality === "sus2" || parsed.quality === "sus4") {
+      scaleOffsets = [0, 2, 4, 5, 7, 9, 11]; // major scale
+    }
+    const ghostPcs =
+      rootIdx !== -1
+        ? scaleOffsets
+            .map((off) => NOTES[(rootIdx + off) % 12])
+            .filter((pc) => !parsed.pitchClasses.includes(pc))
+        : [];
+    return {
+      root: parsed.root,
+      bass: parsed.bass,
+      pcs: parsed.pitchClasses,
+      ghostPcs,
+    };
   }, [chordName]);
 
   // Active CAGED fret range
@@ -154,18 +189,28 @@ const CagedFretboard: React.FC<CagedFretboardProps> = ({ chordName = "C", onFret
     return CAGED_BOXES[selectedCagedBox] ?? { minFret: 0, maxFret: fretCount };
   }, [selectedCagedBox, fretCount]);
 
+  // Physical logarithmic fret spacing via calculateFretWidth
+  const fretWeights = useMemo(() => {
+    const weights: number[] = [0.85]; // Nut column
+    for (let f = 1; f <= fretCount; f++) {
+      const span = calculateFretWidth(f) - calculateFretWidth(f - 1);
+      weights.push(Math.max(0.45, span / 24));
+    }
+    return weights;
+  }, [fretCount]);
+
   const handleFretClick = (stringIdx: number, fret: number) => {
     setSelectedFretCoord({ s: stringIdx, f: fret });
+    const midi = getGuitarPitch(stringIdx, fret, tuning);
+    previewMidiPitch(midi);
     if (onFretClick) {
-      onFretClick(stringIdx, fret);
+      onFretClick(stringIdx, fret, midi);
     }
   };
 
-  // 6 Strings: string 0 (high E) down to string 5 (low E)
   const strings = [0, 1, 2, 3, 4, 5];
   const frets = Array.from({ length: fretCount + 1 }, (_, i) => i);
 
-  // Inlay markers
   const singleDotFrets = [3, 5, 7, 9, 15, 17, 19, 21];
   const doubleDotFrets = [12, 24];
 
@@ -177,7 +222,6 @@ const CagedFretboard: React.FC<CagedFretboardProps> = ({ chordName = "C", onFret
     >
       {/* Controls Bar */}
       <div className="flex flex-wrap items-center justify-between gap-3 text-xs">
-        {/* Tuning Selector */}
         <div className="flex items-center gap-2">
           <span className="text-on-surface-variant font-medium">Tuning:</span>
           <select
@@ -194,7 +238,6 @@ const CagedFretboard: React.FC<CagedFretboardProps> = ({ chordName = "C", onFret
           </select>
         </div>
 
-        {/* Fret Count Toggle */}
         <div className="flex items-center gap-1 bg-white/5 p-0.5 rounded-lg border border-white/10">
           <button
             type="button"
@@ -220,7 +263,6 @@ const CagedFretboard: React.FC<CagedFretboardProps> = ({ chordName = "C", onFret
           </button>
         </div>
 
-        {/* CAGED Box Filter */}
         <div className="flex items-center gap-1">
           <span className="text-on-surface-variant font-medium mr-1">CAGED:</span>
           {["all", "C", "A", "G", "E", "D"].map((shape) => {
@@ -241,16 +283,33 @@ const CagedFretboard: React.FC<CagedFretboardProps> = ({ chordName = "C", onFret
               </button>
             );
           })}
+          <button
+            type="button"
+            onClick={() => setShowGhostScale((v) => !v)}
+            aria-pressed={showGhostScale}
+            className={`ml-1.5 px-2 py-1 rounded text-[10px] font-semibold border transition-all ${
+              showGhostScale
+                ? "border-emerald-400/40 bg-emerald-500/15 text-emerald-300"
+                : "border-white/10 text-on-surface-variant"
+            }`}
+            title="Toggle scale/arpeggio ghost dots"
+          >
+            Scale
+          </button>
         </div>
       </div>
 
       {/* Neck Viewport */}
       <div className="w-full overflow-x-auto hide-scrollbar pb-2">
-        <div className="min-w-[720px] relative bg-[#1c1815] border border-amber-900/30 rounded-lg p-3 select-none">
+        <div className="min-w-[740px] relative bg-[#1c1815] border border-amber-900/30 rounded-lg p-3 select-none">
           {/* Fret number indicators */}
-          <div className="flex justify-between text-[10px] text-amber-200/50 font-mono mb-2 px-6">
+          <div className="flex items-center text-[10px] text-amber-200/60 font-mono mb-2 pl-5">
             {frets.map((f) => (
-              <div key={`fn-${f}`} className="w-7 text-center">
+              <div
+                key={`fn-${f}`}
+                style={{ flexGrow: fretWeights[f], flexBasis: 0 }}
+                className="text-center min-w-[24px]"
+              >
                 {f === 0 ? "Nut" : f}
               </div>
             ))}
@@ -261,11 +320,11 @@ const CagedFretboard: React.FC<CagedFretboardProps> = ({ chordName = "C", onFret
             {strings.map((stringIdx) => (
               <div
                 key={`string-${stringIdx}`}
-                className="relative flex items-center justify-between h-6 z-10"
+                className="relative flex items-center h-6 z-10"
               >
                 {/* Horizontal String Line */}
                 <div
-                  className="absolute left-6 right-2 bg-gradient-to-r from-amber-200/40 via-white/50 to-amber-100/40 pointer-events-none"
+                  className="absolute left-5 right-1 bg-gradient-to-r from-amber-200/40 via-white/50 to-amber-100/40 pointer-events-none"
                   style={{
                     height: `${Math.max(1, (stringIdx + 1) * 0.55)}px`,
                     top: "50%",
@@ -274,7 +333,7 @@ const CagedFretboard: React.FC<CagedFretboardProps> = ({ chordName = "C", onFret
                 />
 
                 {/* Nut String Name */}
-                <span className="w-5 text-center text-[10px] font-bold text-amber-300 font-mono">
+                <span className="w-5 text-center text-[10px] font-bold text-amber-300 font-mono shrink-0">
                   {NOTES[tuning[stringIdx] % 12]}
                 </span>
 
@@ -282,8 +341,10 @@ const CagedFretboard: React.FC<CagedFretboardProps> = ({ chordName = "C", onFret
                 {frets.map((fret) => {
                   const pitch = getGuitarPitch(stringIdx, fret, tuning);
                   const pc = NOTES[pitch % 12];
-                  const isRoot = pc === chordPcs.root;
-                  const isChordTone = chordPcs.pcs.includes(pc);
+                  const isRoot = pc === chordModel.root;
+                  const isBass = Boolean(chordModel.bass && pc === chordModel.bass && !isRoot);
+                  const isChordTone = chordModel.pcs.includes(pc);
+                  const isGhostScale = showGhostScale && !isChordTone && chordModel.ghostPcs.includes(pc);
                   const inBox = fret >= boxRange.minFret && fret <= boxRange.maxFret;
                   const isSelected = selectedFretCoord?.s === stringIdx && selectedFretCoord?.f === fret;
 
@@ -294,6 +355,9 @@ const CagedFretboard: React.FC<CagedFretboardProps> = ({ chordName = "C", onFret
                     if (isRoot) {
                       nodeClass = "opacity-100 ring-2 ring-amber-400 shadow-[0_0_10px_#f59e0b]";
                       bgClass = "bg-amber-400 text-slate-950 font-black";
+                    } else if (isBass) {
+                      nodeClass = "opacity-100 ring-2 ring-cyan-400 shadow-[0_0_8px_#22d3ee]";
+                      bgClass = "bg-cyan-500 text-slate-950 font-bold";
                     } else {
                       nodeClass = "opacity-95 shadow-[0_0_8px_#8b5cf6]";
                       bgClass = "bg-violet-600 text-white font-bold";
@@ -301,46 +365,58 @@ const CagedFretboard: React.FC<CagedFretboardProps> = ({ chordName = "C", onFret
                   } else if (isChordTone && !inBox) {
                     nodeClass = "opacity-45";
                     bgClass = isRoot ? "bg-amber-400/40 text-amber-200" : "bg-violet-600/40 text-violet-200";
+                  } else if (isGhostScale && inBox) {
+                    nodeClass = "opacity-60 hover:opacity-100 border border-dashed border-emerald-400/60";
+                    bgClass = "bg-emerald-500/20 text-emerald-200 font-medium";
                   }
 
                   return (
-                    <button
+                    <div
                       key={`s${stringIdx}-f${fret}`}
-                      type="button"
-                      role="button"
-                      aria-label={`Fret string ${stringIdx} fret ${fret}`}
-                      onClick={() => handleFretClick(stringIdx, fret)}
-                      className={`w-6 h-6 rounded-full flex items-center justify-center text-[10px] transition-all cursor-pointer z-20 ${bgClass} ${nodeClass} ${
-                        isSelected ? "scale-125 ring-2 ring-white" : ""
-                      }`}
+                      style={{ flexGrow: fretWeights[fret], flexBasis: 0 }}
+                      className="flex items-center justify-center min-w-[24px]"
                     >
-                      {pc}
-                    </button>
+                      <button
+                        type="button"
+                        aria-label={`Fret string ${stringIdx} fret ${fret}`}
+                        data-ghost-scale={isGhostScale ? "true" : undefined}
+                        onClick={() => handleFretClick(stringIdx, fret)}
+                        className={`w-6 h-6 rounded-full flex items-center justify-center text-[10px] transition-all cursor-pointer z-20 ${bgClass} ${nodeClass} ${
+                          isSelected ? "scale-125 ring-2 ring-white" : ""
+                        }`}
+                      >
+                        {pc}
+                      </button>
+                    </div>
                   );
                 })}
               </div>
             ))}
 
             {/* Vertical Fret Wire Separators */}
-            <div className="absolute inset-y-0 left-6 right-2 flex justify-between pointer-events-none">
+            <div className="absolute inset-y-0 left-5 right-0 flex pointer-events-none">
               {frets.map((f) => (
                 <div
                   key={`wire-${f}`}
-                  className={`h-full ${
-                    f === 0 ? "w-1.5 bg-amber-100/80 rounded" : "w-0.5 bg-white/15"
-                  }`}
-                />
+                  style={{ flexGrow: fretWeights[f], flexBasis: 0 }}
+                  className="flex justify-end min-w-[24px]"
+                >
+                  <div className={`h-full ${f === 0 ? "w-1.5 bg-amber-100/80 rounded" : "w-0.5 bg-white/15"}`} />
+                </div>
               ))}
             </div>
 
             {/* Fretboard Inlay Dots */}
-            <div className="absolute inset-y-0 left-6 right-2 flex justify-between pointer-events-none items-center">
+            <div className="absolute inset-y-0 left-5 right-0 flex pointer-events-none items-center">
               {frets.map((f) => {
                 const isSingle = singleDotFrets.includes(f);
                 const isDouble = doubleDotFrets.includes(f);
-                if (!isSingle && !isDouble) return <div key={`inlay-${f}`} className="w-6" />;
                 return (
-                  <div key={`inlay-${f}`} className="w-6 flex flex-col items-center justify-center gap-4">
+                  <div
+                    key={`inlay-${f}`}
+                    style={{ flexGrow: fretWeights[f], flexBasis: 0 }}
+                    className="flex flex-col items-center justify-center gap-4 min-w-[24px]"
+                  >
                     {isSingle && <div className="w-2 h-2 rounded-full bg-white/20" />}
                     {isDouble && (
                       <>
@@ -358,19 +434,21 @@ const CagedFretboard: React.FC<CagedFretboardProps> = ({ chordName = "C", onFret
 
       {/* Legend & Selected Fret Feedback */}
       <div className="flex flex-wrap items-center justify-between text-xs text-on-surface-variant gap-2">
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-3">
           <div className="flex items-center gap-1.5">
             <span className="w-3.5 h-3.5 rounded-full bg-amber-400 inline-block" />
-            <span>Root ({chordPcs.root})</span>
+            <span>Root ({chordModel.root})</span>
           </div>
           <div className="flex items-center gap-1.5">
             <span className="w-3.5 h-3.5 rounded-full bg-violet-600 inline-block" />
             <span>Chord Tones</span>
           </div>
-          <div className="flex items-center gap-1.5">
-            <span className="w-3.5 h-3.5 rounded-full bg-white/10 border border-white/20 inline-block" />
-            <span>Other Notes</span>
-          </div>
+          {showGhostScale && (
+            <div className="flex items-center gap-1.5">
+              <span className="w-3.5 h-3.5 rounded-full bg-emerald-500/20 border border-dashed border-emerald-400/60 inline-block" />
+              <span>Scale Ghost</span>
+            </div>
+          )}
         </div>
 
         {selectedFretCoord && (
@@ -389,23 +467,27 @@ const CagedFretboard: React.FC<CagedFretboardProps> = ({ chordName = "C", onFret
 /** Pick the right diagram renderer for the active instrument */
 const ChordVisual: React.FC<{
   diagram?: ChordDiagram;
+  previousDiagram?: ChordDiagram;
   instrument: string;
   chordName: string;
-}> = ({ diagram, instrument, chordName }) => {
-  if (instrument === "piano") return <PianoDiagram diagram={diagram} />;
+  onFretClick?: (stringIdx: number, fret: number, midi: number) => void;
+}> = ({ diagram, previousDiagram, instrument, chordName, onFretClick }) => {
+  if (instrument === "piano") {
+    return <PianoDiagram diagram={diagram} previousDiagram={previousDiagram} />;
+  }
   return (
     <div className="flex flex-col gap-4 w-full">
       <FretboardVisual diagram={diagram} />
-      {instrument === "guitar" && <CagedFretboard chordName={chordName} />}
+      {instrument === "guitar" && <CagedFretboard chordName={chordName} onFretClick={onFretClick} />}
     </div>
   );
 };
 
-const INSTRUMENTS: { id: string; icon: string; label: string }[] = [
-  { id: "guitar", icon: "music_note", label: "Guitar" },
-  { id: "piano", icon: "piano", label: "Piano" },
-  { id: "ukulele", icon: "graphic_eq", label: "Ukulele" },
-  { id: "bass", icon: "speaker", label: "Bass" },
+const INSTRUMENTS: { id: string; Icon: React.ComponentType<{ className?: string }>; label: string }[] = [
+  { id: "guitar", Icon: Music, label: "Guitar" },
+  { id: "piano", Icon: Piano, label: "Piano" },
+  { id: "ukulele", Icon: AudioWaveform, label: "Ukulele" },
+  { id: "bass", Icon: Speaker, label: "Bass" },
 ];
 
 /** In-player instrument switcher */
@@ -417,6 +499,7 @@ const InstrumentSwitcher: React.FC = () => {
     <div className="flex items-center gap-1 p-1 rounded-full bg-white/5 border border-white/10">
       {INSTRUMENTS.map((inst) => {
         const active = inst.id === instrument;
+        const Icon = inst.Icon;
         return (
           <button
             key={inst.id}
@@ -432,12 +515,7 @@ const InstrumentSwitcher: React.FC = () => {
                 : "text-on-surface-variant hover:bg-white/10"
             }`}
           >
-            <span
-              className="material-symbols-outlined text-lg"
-              style={active ? { fontVariationSettings: "'FILL' 1" } : undefined}
-            >
-              {inst.icon}
-            </span>
+            <Icon className="w-4 h-4" aria-hidden="true" />
           </button>
         );
       })}
@@ -450,12 +528,29 @@ export const PlayPanel: React.FC = () => {
   const { currentTime } = usePlayerStore();
   const transpose = usePracticeStore((s) => s.transpose);
 
+  const [trackedDiagrams, setTrackedDiagrams] = useState<{
+    current?: ChordDiagram;
+    previous?: ChordDiagram;
+  }>({});
+
   const currentChordEvent = useMemo(() => {
     if (!analysis?.chords) return null;
-    return analysis.chords.find(
-      (c) => currentTime >= c.start && currentTime <= c.end
-    );
+    return analysis.chords.find((c) => currentTime >= c.start && currentTime <= c.end);
   }, [analysis, currentTime]);
+
+  const rawChordName = currentChordEvent?.chord || analysis?.chords?.[0]?.chord || "Waiting...";
+  const diagram = instrumentGuide?.chord_diagrams?.find((d: ChordDiagram) => d.chord === rawChordName);
+
+  if (diagram && diagram.chord !== trackedDiagrams.current?.chord) {
+    setTrackedDiagrams({
+      current: diagram,
+      previous: trackedDiagrams.current,
+    });
+  }
+
+  const handleFretClick = useCallback((_s: number, _f: number, _midi: number) => {
+    // Audio preview handled inside CagedFretboard; hook available for telemetry/practice log
+  }, []);
 
   if (!analysis) {
     return (
@@ -465,10 +560,7 @@ export const PlayPanel: React.FC = () => {
     );
   }
 
-  const rawChordName = currentChordEvent?.chord || analysis.chords?.[0]?.chord || "Waiting...";
   const chordName = transpose !== 0 ? transposeChord(rawChordName, transpose) : rawChordName;
-  const diagram = instrumentGuide?.chord_diagrams?.find((d: ChordDiagram) => d.chord === rawChordName);
-
   const isFretted = instrument === "guitar" || instrument === "ukulele";
   const strumPattern = instrumentGuide?.strum_pattern || "D . D U . U D U";
   const strums = strumPattern.split(" ");
@@ -493,7 +585,13 @@ export const PlayPanel: React.FC = () => {
 
       <InstrumentSwitcher />
 
-      <ChordVisual diagram={diagram} instrument={instrument} chordName={chordName} />
+      <ChordVisual
+        diagram={diagram}
+        previousDiagram={trackedDiagrams.previous}
+        instrument={instrument}
+        chordName={chordName}
+        onFretClick={handleFretClick}
+      />
 
       {isFretted && <CapoWhisperer />}
 
@@ -507,24 +605,12 @@ export const PlayPanel: React.FC = () => {
             {strums.map((s, i) => {
               if (s === "D") {
                 return (
-                  <span
-                    key={i}
-                    className="material-symbols-outlined text-primary-container text-xl"
-                    style={{ fontVariationSettings: "'FILL' 1" }}
-                  >
-                    south
-                  </span>
+                  <ArrowDown key={i} className="w-5 h-5 text-primary-container" aria-label="Down strum" />
                 );
               }
               if (s === "U") {
                 return (
-                  <span
-                    key={i}
-                    className="material-symbols-outlined text-on-surface text-xl"
-                    style={{ fontVariationSettings: "'FILL' 1" }}
-                  >
-                    north
-                  </span>
+                  <ArrowUp key={i} className="w-5 h-5 text-on-surface" aria-label="Up strum" />
                 );
               }
               return <span key={i} className="w-2 h-2 rounded-full bg-white/20" />;

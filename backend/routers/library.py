@@ -9,6 +9,7 @@ from pydantic import BaseModel
 
 from backend.auth import UserPrincipal, current_user
 from backend.database import get_mongodb
+from backend.repositories import get_analysis_repo
 
 router = APIRouter()
 
@@ -60,19 +61,14 @@ async def list_library(
         "created_at": 1,
         "vibe_palette": 1,
     }
-    query: dict = {}
-    if principal is not None:
-        # Authenticated: only this user's analyses.
-        query["user_id"] = principal.user_id
-    else:
-        # Anonymous: only public anonymous analyses (REM-01: prevents library enumeration).
-        query["user_id"] = None
-    total = await db.song_analyses.count_documents(query)
-    cursor = (
-        db.song_analyses.find(query, projection).sort("created_at", -1).skip(offset).limit(limit)
+    owner_filter: str | None = principal.user_id if principal is not None else None
+    repo = get_analysis_repo(db)
+    total = await repo.count_by_user(owner_filter)
+    docs = await repo.list_by_user(
+        owner_filter, limit=limit, offset=offset, projection=projection
     )
     items: list[LibraryEntry] = []
-    async for doc in cursor:
+    for doc in docs:
         items.append(
             LibraryEntry(
                 job_id=doc["_id"],
